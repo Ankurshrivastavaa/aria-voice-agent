@@ -221,4 +221,46 @@ final class Json {
     static String quote(String value) {
         return "\"" + esc(value) + "\"";
     }
+
+    /** Serialises a parsed JSON value (Map/List/String/Number/Boolean/null). */
+    static String stringify(Object value) {
+        if (value == null) {
+            return "null";
+        }
+        if (value instanceof String str) {
+            return quote(str);
+        }
+        if (value instanceof Boolean || value instanceof Number) {
+            if (value instanceof Double d && d == Math.rint(d)) {
+                return String.valueOf(d.longValue());
+            }
+            return String.valueOf(value);
+        }
+        if (value instanceof Map<?, ?> map) {
+            StringBuilder out = new StringBuilder("{");
+            boolean first = true;
+            for (Map.Entry<?, ?> entry : map.entrySet()) {
+                if (!first) {
+                    out.append(",");
+                }
+                first = false;
+                out.append(quote(String.valueOf(entry.getKey())))
+                        .append(":").append(stringify(entry.getValue()));
+            }
+            return out.append("}").toString();
+        }
+        if (value instanceof List<?> list) {
+            StringBuilder out = new StringBuilder("[");
+            boolean first = true;
+            for (Object item : list) {
+                if (!first) {
+                    out.append(",");
+                }
+                first = false;
+                out.append(stringify(item));
+            }
+            return out.append("]").toString();
+        }
+        return quote(String.valueOf(value));
+    }
 }

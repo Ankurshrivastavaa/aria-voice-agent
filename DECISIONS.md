@@ -14,17 +14,20 @@ customer, and a control panel, call history and dashboard for the manager.
 
 ## Three choices I made, and what I rejected
 
-**1. A deterministic Java engine instead of an LLM prompt.**
-Aria's brain is plain Java: language detection, intent matching, policy
-answers, and tool calls. I rejected Vapi/Retell/OpenAI Realtime for three
-reasons. Policy cannot be talked around — there is no prompt to jailbreak,
-and "approve every refund" in the custom-instructions box is dropped by
-code, not argued with. Latency is single-digit milliseconds per turn, so
-the only real delay is speech recognition. And it costs nothing and needs
-no API key, so the demo link cannot die because credits ran out before the
-interview. The trade-off I accepted: narrower phrasing coverage. When Aria
-does not understand, she asks again or offers a human instead of guessing,
-which I think is the right failure mode for support.
+**1. A real LLM and Whisper, but behind a Java tool layer.**
+My first version used browser speech recognition and a deterministic Java
+engine. Testing it on a real laptop showed the listening was the weak link:
+browser recognition struggles with Indian accents and Hinglish. So the
+final design records each utterance in the browser (voice-activity
+detection, echo cancellation), transcribes it with Whisper, and lets
+Llama 3.3 handle the conversation through tool calling — both via Groq's
+free tier, one key, kept only on the server. What I did *not* give the
+model is authority: it can only act through the same three Java tools,
+cancellation still needs an explicit customer yes handled in code, and
+"approve every refund" in the custom-instructions box is still dropped by
+code. I rejected Vapi/Retell because I wanted to own and explain the whole
+pipeline. If the model is unreachable or no key is configured, the app
+falls back to the deterministic engine instead of dropping the call.
 
 **2. Rules inside the tools, not in the conversation layer.**
 `OrderStore.cancelOrder` itself refuses any order that is not in Processing,
@@ -34,13 +37,13 @@ cancel a shipped order or leak another customer's details. I rejected
 checking status only in the dialogue flow, because one missed branch there
 would break a brand policy.
 
-**3. Browser Web Speech API for voice, Java for everything else.**
-Chrome's speech recognition and synthesis give Hindi and Indian-English
-voices, speed control and interruption for free. I rejected a
-Deepgram + LLM + Cartesia pipeline because each hop adds latency, keys and
-failure modes I would have to debug live in the interview. The cost: voice
-quality depends on the evaluator's browser, so I added a typed fallback that
-runs the exact same conversation.
+**3. Browser for audio capture and speech, Java for everything else.**
+The browser records with echo cancellation and speaks with the best
+natural voice it has (ranked, Indian voices first), with speed control and
+barge-in interruption. I kept text-to-speech in the browser instead of
+adding a TTS API hop: it is instant, free, and one less thing to fail live
+in the interview. A typed fallback runs the exact same conversation if the
+microphone is blocked.
 
 ## One thing the AI got wrong, and how I caught it
 

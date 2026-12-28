@@ -32,6 +32,7 @@ let lastSpokenEndedAt = 0;
 let messageBusy = false;       // queue user turns while Aria is thinking
 const messageQueue = [];
 let recognitionRestartDelay = 250;
+let aiMode = false; // true when the server has a Groq key (Whisper + Llama)
 
 function loadSettings() {
   try {
@@ -391,6 +392,148 @@ function resetSilence() {
   clearTimeout(silenceTimer);
 }
 
+
+/* ------------------------------------------------- AI listening (Whisper) */
+/*
+ * When the server has a Groq key, listening switches from browser speech
+ * recognition to: microphone -> voice-activity detection -> record one
+ * utterance -> Whisper transcription on the server. This is the single
+ * biggest quality jump for Indian accents and Hinglish.
+ * Echo cancellation + a higher barge-in threshold stop Aria hearing
+ * herself through the speaker.
+ */
+let micStream = null;
+let audioCtx = null;
+let analyser = null;
+let vadInterval = null;
+let mediaRecorder = null;
+let audioChunks = [];
+let recording = false;
+let discardRecording = false;
+let noiseFloor = 0.012;
+let loudTicks = 0;
+let lastVoiceAt = 0;
+let recordingStartedAt = 0;
+
+async function startVad() {
+  try {
+    micStream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+    });
+  } catch {
+    showError("Microphone is blocked. Allow mic access in the address bar, " +
+      "or type below instead — the call still works.");
+    setStatus("idle", "Microphone blocked — typing mode.");
+    return;
+  }
+  audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  const source = audioCtx.createMediaStreamSource(micStream);
+  analyser = audioCtx.createAnalyser();
+  analyser.fftSize = 2048;
+  source.connect(analyser);
+  const samples = new Float32Array(analyser.fftSize);
+  vadInterval = setInterval(() => {
+    if (!callActive || !analyser) return;
+    analyser.getFloatTimeDomainData(samples);
+    let sum = 0;
+    for (const v of samples) sum += v * v;
+    const rms = Math.sqrt(sum / samples.length);
+    const threshold = Math.max(0.022, noiseFloor * 3.2);
+    if (!recording && !speaking) {
+      noiseFloor = Math.min(0.05, noiseFloor * 0.96 + rms * 0.04);
+    }
+    if (rms > threshold) {
+      loudTicks++;
+      lastVoiceAt = Date.now();
+      if (!recording && loudTicks >= 2) {
+        if (speaking && rms < threshold * 2.4) {
+          loudTicks = 0; // probably Aria's own echo, not the customer
+          return;
+        }
+        if (speaking) { // barge-in
+          speechSynthesis.cancel();
+          speaking = false;
+          lastSpokenEndedAt = Date.now();
+        }
+        startRecording();
+      }
+    } else {
+      loudTicks = 0;
+    }
+    if (recording) {
+      const quietFor = Date.now() - lastVoiceAt;
+      const length = Date.now() - recordingStartedAt;
+      if ((quietFor > 950 && length > 450) || length > 20000) {
+        stopRecording();
+      }
+    }
+  }, 50);
+}
+
+function startRecording() {
+  if (!micStream || recording) return;
+  audioChunks = [];
+  discardRecording = false;
+  const mime = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg"]
+    .find((m) => window.MediaRecorder && MediaRecorder.isTypeSupported(m));
+  mediaRecorder = new MediaRecorder(micStream, mime ? { mimeType: mime } : undefined);
+  mediaRecorder.ondataavailable = (e) => { if (e.data.size) audioChunks.push(e.data); };
+  mediaRecorder.onstop = async () => {
+    recording = false;
+    if (discardRecording || !callActive) return;
+    const blob = new Blob(audioChunks, { type: mediaRecorder.mimeType || "audio/webm" });
+    if (blob.size < 2500) return; // a cough, not a sentence
+    $("live-caption").textContent = "Transcribing with Whisper…";
+    setStatus("thinking", "Aria is listening back…");
+    try {
+      const response = await fetch("/api/transcribe", {
+        method: "POST",
+        headers: { "Content-Type": blob.type },
+        body: blob
+      });
+      const data = await response.json();
+      $("live-caption").textContent = "";
+      if (!response.ok) throw new Error(data.error || response.status);
+      if (data.text && data.text.trim()) {
+        resetSilence();
+        sendMessage(data.text.trim());
+      } else if (callActive) {
+        setStatus("listening", "Listening… just speak.");
+      }
+    } catch (error) {
+      $("live-caption").textContent = "";
+      showError("Transcription failed: " + error.message);
+      if (callActive) setStatus("listening", "Listening… just speak.");
+    }
+  };
+  recording = true;
+  recordingStartedAt = Date.now();
+  lastVoiceAt = Date.now();
+  resetSilence();
+  setStatus("listening", "Listening… just speak.");
+  $("live-caption").textContent = "🎙 Listening…";
+  mediaRecorder.start(250);
+}
+
+function stopRecording() {
+  if (mediaRecorder && mediaRecorder.state !== "inactive") {
+    try { mediaRecorder.stop(); } catch { /* already stopped */ }
+  }
+}
+
+function stopVad() {
+  discardRecording = true;
+  stopRecording();
+  recording = false;
+  clearInterval(vadInterval);
+  vadInterval = null;
+  if (micStream) micStream.getTracks().forEach((t) => t.stop());
+  micStream = null;
+  if (audioCtx) audioCtx.close().catch(() => {});
+  audioCtx = null;
+  analyser = null;
+}
+
 /* -------------------------------------------------------------------- calls */
 
 async function startCall() {
@@ -410,7 +553,7 @@ async function startCall() {
     $("intent-badge").hidden = true;
     $("latency-badge").hidden = true;
     addLine("Aria", data.reply);
-    startRecognition();
+    if (aiMode) startVad(); else startRecognition();
     await speak(data.reply, data.language);
   } catch (error) {
     showError("Could not start the call. " + error.message);
@@ -474,6 +617,7 @@ async function endCall() {
   callActive = false;
   clearTimeout(silenceTimer);
   stopRecognition();
+  stopVad();
   if ("speechSynthesis" in window) speechSynthesis.cancel();
   speaking = false;
   $("start-btn").disabled = false;
@@ -507,9 +651,10 @@ $("type-form").addEventListener("submit", (e) => {
 
 async function refreshPanels() {
   try {
-    const [orders, dashboard, history] = await Promise.all([
-      api("/api/orders"), api("/api/dashboard"), api("/api/calls")
+    const [orders, dashboard, history, config] = await Promise.all([
+      api("/api/orders"), api("/api/dashboard"), api("/api/calls"), api("/api/config")
     ]);
+    aiMode = !!config.ai_enabled;
     const tbody = document.querySelector("#orders-table tbody");
     tbody.innerHTML = "";
     for (const order of orders) {
@@ -554,8 +699,13 @@ async function refreshPanels() {
       list.appendChild(item);
     });
     const health = $("health");
-    health.textContent = "● server online";
+    health.textContent = aiMode
+      ? "● AI mode · Whisper + Llama"
+      : "● browser voice · add GROQ_API_KEY for AI";
     health.className = "health ok";
+    health.title = aiMode
+      ? "Listening: " + config.stt_model + " · Brain: " + config.chat_model
+      : "Set GROQ_API_KEY in a .env file next to run.bat, then restart";
   } catch {
     const health = $("health");
     health.textContent = "● server offline";

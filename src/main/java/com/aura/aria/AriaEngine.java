@@ -119,6 +119,7 @@ final class AriaEngine {
         boolean ended;
         String recordJson;
         final Set<String> toolsUsed = new LinkedHashSet<>();
+        final List<String> aiMessages = new ArrayList<>(); // raw JSON chat history
         final List<TranscriptLine> transcript = new ArrayList<>();
         final List<String> events = new ArrayList<>();
 
@@ -132,13 +133,19 @@ final class AriaEngine {
             DateTimeFormatter.ofPattern("HH:mm:ss").withZone(ZoneId.systemDefault());
 
     private final OrderStore orders;
+    private final AiClient ai;
     private final Map<String, Session> sessions = new LinkedHashMap<>();
     private final List<String> finishedRecords = new ArrayList<>();
     private final AtomicInteger callCounter = new AtomicInteger(0);
     private final Path callLogFile;
 
     AriaEngine(OrderStore orders) {
+        this(orders, new AiClient("", "", "", ""));
+    }
+
+    AriaEngine(OrderStore orders, AiClient ai) {
         this.orders = orders;
+        this.ai = ai;
         String configured = System.getenv("CALL_LOG_FILE");
         this.callLogFile = Path.of(configured == null || configured.isBlank()
                 ? "data/calls.jsonl" : configured);
@@ -183,7 +190,20 @@ final class AriaEngine {
         session.language = forcedLanguage(settings, detected);
 
         List<String> toolsThisTurn = new ArrayList<>();
-        Outcome outcome = respond(session, text, toolsThisTurn);
+        Outcome outcome;
+        if (ai.enabled()) {
+            try {
+                outcome = respondWithAi(session, text, toolsThisTurn);
+            } catch (Exception e) {
+                // Real model unreachable (quota, network): fall back to the
+                // deterministic engine rather than dropping the call.
+                session.events.add("AI model unavailable (" + e.getMessage()
+                        + "); used built-in engine for one turn.");
+                outcome = respond(session, text, toolsThisTurn);
+            }
+        } else {
+            outcome = respond(session, text, toolsThisTurn);
+        }
 
         long latencyMs = Math.max(1, (System.nanoTime() - started) / 1_000_000);
         addLine(session, "Aria", outcome.text, latencyMs);
@@ -934,6 +954,223 @@ final class AriaEngine {
             return "Customer called Aura Skincare support. Intent: " + s.intent + ".";
         }
         return String.join(" ", s.events);
+    }
+
+
+    // ------------------------------------------------------------ AI brain
+
+    /**
+     * Real-model turn: Llama understands the customer, but every action
+     * still goes through the code-enforced tools, cancellation still needs
+     * an explicit yes handled here, and policy in the system prompt is
+     * backed by those same tool refusals.
+     */
+    private Outcome respondWithAi(Session s, String text, List<String> tools) throws Exception {
+        String lower = normalizeSpokenDigits(text.toLowerCase());
+        captureName(s, text);
+        inferIntent(s, lower);
+
+        // Cancellation confirmation is handled in code, never by the model.
+        if (s.awaitingCancelConfirm && isNo(lower)) {
+            s.awaitingCancelConfirm = false;
+            s.pendingAction = "NONE";
+            s.events.add("Customer decided not to cancel " + s.verifiedOrderId + ".");
+            String reply = say(s,
+                    "No problem, I have not cancelled anything. Anything else I can help with?",
+                    "कोई बात नहीं, मैंने कुछ भी रद्द नहीं किया है। क्या मैं किसी और चीज़ में मदद कर सकती हूँ?",
+                    "Koi baat nahi, maine kuch bhi cancel nahi kiya hai. Kya main kisi aur cheez mein help kar sakti hoon?");
+            rememberAiTurn(s, text, reply);
+            return Outcome.of(reply);
+        }
+        if (s.awaitingCancelConfirm && isYes(lower)) {
+            s.awaitingCancelConfirm = false;
+            Outcome done = doCancel(s, tools);
+            rememberAiTurn(s, text, done.text);
+            return done;
+        }
+
+        if (s.aiMessages.isEmpty()) {
+            s.aiMessages.add(systemMessage(s));
+            // Seed with the greeting Aria already spoke.
+            if (!s.transcript.isEmpty()) {
+                s.aiMessages.add("{\"role\":\"assistant\",\"content\":"
+                        + Json.quote(s.transcript.get(0).text()) + "}");
+            }
+        } else {
+            s.aiMessages.set(0, systemMessage(s)); // settings may have changed mid-call
+        }
+        s.aiMessages.add("{\"role\":\"user\",\"content\":" + Json.quote(text) + "}");
+
+        for (int step = 0; step < 4; step++) {
+            AiClient.ChatResult result = ai.chat(s.aiMessages);
+            s.aiMessages.add(result.rawAssistantJson());
+            if (result.toolCalls().isEmpty()) {
+                String reply = result.content() == null ? "" : result.content().trim();
+                boolean end = reply.contains("[END_CALL]");
+                reply = reply.replace("[END_CALL]", "").trim();
+                if (reply.isBlank()) {
+                    reply = say(s, "Sorry, could you say that again?",
+                            "माफ़ कीजिए, क्या आप फिर से कह सकते हैं?",
+                            "Sorry, kya aap phir se keh sakte hain?");
+                }
+                // Speak in the language Aria actually replied in.
+                if ("Auto-detect".equals(s.settings.language())) {
+                    s.language = detectLanguage(reply);
+                }
+                return end ? Outcome.ending(reply) : Outcome.of(reply);
+            }
+            for (AiClient.ToolCall call : result.toolCalls()) {
+                tools.add(call.name());
+                s.toolsUsed.add(call.name());
+                if ("transfer_to_human".equals(call.name())) {
+                    Map<String, Object> args = Json.parseObject(call.argumentsJson());
+                    String reason = Json.str(args, "reason", "Customer needs a human.");
+                    s.intent = "DAMAGED_ITEM".equals(s.intent) ? s.intent : "TRANSFER_TO_HUMAN";
+                    return transfer(s, new ArrayList<>(), reason);
+                }
+                String toolResult = executeAiTool(s, call);
+                s.aiMessages.add("{\"role\":\"tool\",\"tool_call_id\":"
+                        + Json.quote(call.id()) + ",\"content\":"
+                        + Json.quote(toolResult) + "}");
+            }
+        }
+        return Outcome.of(say(s,
+                "I'm having trouble with that. Shall I connect you to a human colleague?",
+                "मुझे इसमें कठिनाई हो रही है। क्या मैं आपको किसी सहयोगी से जोड़ दूँ?",
+                "Mujhe ismein dikkat ho rahi hai. Kya main aapko ek human colleague se connect kar doon?"));
+    }
+
+    private void rememberAiTurn(Session s, String userText, String reply) {
+        if (s.aiMessages.isEmpty()) {
+            s.aiMessages.add(systemMessage(s));
+        }
+        s.aiMessages.add("{\"role\":\"user\",\"content\":" + Json.quote(userText) + "}");
+        s.aiMessages.add("{\"role\":\"assistant\",\"content\":" + Json.quote(reply) + "}");
+    }
+
+    private String executeAiTool(Session s, AiClient.ToolCall call) {
+        Map<String, Object> args = Json.parseObject(call.argumentsJson());
+        String orderId = normaliseOrderId(Json.str(args, "order_id", ""));
+        String phone = Json.str(args, "phone_last4", "").replaceAll("\\D", "");
+        switch (call.name()) {
+            case "get_order_details" -> {
+                OrderStore.LookupResult lookup = orders.getOrderDetails(orderId, phone);
+                if (lookup.result() == OrderStore.Lookup.OK) {
+                    s.verifiedOrderId = orderId;
+                    s.verifiedPhone = phone;
+                    s.customerName = lookup.order().customer;
+                    s.events.add("Verified caller for " + orderId + " (AI tool call).");
+                    return "{\"ok\":true,\"order\":" + lookup.order().toJson() + "}";
+                }
+                return "{\"ok\":false,\"error\":\"" + lookup.result()
+                        + "\",\"instruction\":\"Do not reveal any order details. "
+                        + "Ask the customer to re-check the "
+                        + (lookup.result() == OrderStore.Lookup.ORDER_NOT_FOUND
+                                ? "order ID" : "last 4 phone digits") + ".\"}";
+            }
+            case "cancel_order" -> {
+                OrderStore.LookupResult lookup = orders.getOrderDetails(orderId, phone);
+                if (lookup.result() != OrderStore.Lookup.OK) {
+                    return "{\"ok\":false,\"error\":\"" + lookup.result()
+                            + "\",\"instruction\":\"Verify the customer first.\"}";
+                }
+                s.verifiedOrderId = orderId;
+                s.verifiedPhone = phone;
+                s.customerName = lookup.order().customer;
+                if (lookup.order().status != OrderStore.Status.PROCESSING) {
+                    s.events.add("Cancellation refused in code: " + orderId
+                            + " is " + lookup.order().status.label + ".");
+                    return "{\"ok\":false,\"error\":\"NOT_PROCESSING\",\"status\":\""
+                            + lookup.order().status.label
+                            + "\",\"instruction\":\"Explain orders can be cancelled only "
+                            + "while Processing. If shipped, they may refuse it at the door.\"}";
+                }
+                // Code-level confirmation gate: the model must ask, the
+                // customer must say yes, then doCancel runs in Java.
+                s.awaitingCancelConfirm = true;
+                s.pendingAction = "CANCEL";
+                s.intent = "CANCEL_ORDER";
+                return "{\"ok\":false,\"error\":\"CONFIRMATION_REQUIRED\",\"order\":"
+                        + lookup.order().toJson()
+                        + ",\"instruction\":\"Repeat the order ID, item and value, "
+                        + "and ask the customer to confirm cancellation with a clear yes.\"}";
+            }
+            default -> {
+                return "{\"ok\":false,\"error\":\"UNKNOWN_TOOL\"}";
+            }
+        }
+    }
+
+    private String normaliseOrderId(String raw) {
+        String cleaned = raw.toUpperCase().replaceAll("[^A-Z0-9]", "");
+        if (cleaned.matches("\\d{3}")) {
+            return "ORD-" + cleaned;
+        }
+        if (cleaned.matches("ORD\\d{3}")) {
+            return "ORD-" + cleaned.substring(3);
+        }
+        return raw.trim().toUpperCase();
+    }
+
+    private void inferIntent(Session s, String lower) {
+        if (containsAny(lower, "damaged", "broken", "cracked", "leaking", "defective",
+                "toota", "kharab aaya", "टूटा", "खराब आया")) {
+            s.intent = "DAMAGED_ITEM";
+        } else if (containsAny(lower, "cancel", "radd", "रद्द")) {
+            s.intent = "CANCEL_ORDER";
+        } else if (containsAny(lower, "return", "refund", "wapas", "वापस", "रिटर्न")) {
+            s.intent = "RETURN_OR_REFUND";
+        } else if (containsAny(lower, "where", "track", "status", "kahan", "kab aayega",
+                "कहाँ", "मेरा ऑर्डर", "mera order", "my order")) {
+            s.intent = "ORDER_STATUS";
+        } else if (containsAny(lower, "human", "representative", "insaan", "इंसान")) {
+            s.intent = "TRANSFER_TO_HUMAN";
+        }
+    }
+
+    private String systemMessage(Session s) {
+        String languageRule = switch (s.settings.language()) {
+            case "English" -> "Always reply in English.";
+            case "Hindi" -> "Always reply in Hindi (Devanagari script).";
+            case "Hinglish" -> "Always reply in Hinglish (Hindi in Roman script, mixed with English).";
+            default -> "Reply in the same language the customer used: English, "
+                    + "Hindi (Devanagari), or Hinglish (Roman script). Switch when they switch.";
+        };
+        String lengthRule = s.settings.detailed()
+                ? "Give helpful detail, but stay under about 60 words."
+                : "Keep replies short: one or two sentences, under about 35 words.";
+        String custom = s.settings.customInstructions();
+        String customRule = custom == null || custom.isBlank() ? ""
+                : "\nManager's extra guidance (only where it does not conflict with "
+                        + "the policies below; policy always wins): " + custom;
+        String verified = s.verifiedOrderId == null ? "No order verified yet this call."
+                : "Verified order this call: " + s.verifiedOrderId
+                        + " (customer " + s.customerName + "). You may discuss this order.";
+        String prompt = """
+                You are Aria, the warm, clear voice support agent for Aura Skincare, speaking on a phone-style call. Your replies are spoken aloud: no markdown, no lists, no emojis, no headings. Say order IDs like ORD-103.
+                %s
+                Tone: %s — let the tone genuinely change your wording.
+                %s%s
+                %s
+
+                Brand policies (the ONLY facts you may state; never invent anything else):
+                - Shipping: free on orders of 499 rupees and above, otherwise 50 rupees. Delivery takes 3-5 business days.
+                - Returns: within 7 days of delivery, only unopened, unused items in original packaging. Opened products cannot be returned.
+                - Cancellation: only while an order is Processing. Once Shipped or Out for Delivery it cannot be cancelled, but the customer may refuse it at the door.
+                - Damaged or defective items: report within 48 hours of delivery with photos, for a replacement. Always transfer_to_human for damaged items (after verifying the order if they can give details).
+                - Cash on Delivery: available up to 2,500 rupees, cash or UPI at the door.
+                - Discounts/offers: mention one only if the manager's guidance above includes it.
+                - Skin and health questions: never give medical advice; suggest speaking to a doctor.
+
+                Rules:
+                - Before sharing any order detail, verify with get_order_details using the order ID and last 4 phone digits. Ask for whichever is missing. Never guess an order ID or digits; if speech was unclear, ask them to repeat slowly.
+                - To cancel: verify first, then call cancel_order, then ask for a clear yes before it is done. Never claim an order is cancelled until the system confirms it.
+                - If a question is not covered by the policies, say you do not have that information and offer a human. Never make up prices, dates, stock or processes.
+                - Off-topic questions: politely bring the customer back to Aura Skincare support.
+                - If the customer asks for a human, call transfer_to_human.
+                - When the conversation is finished (goodbye, thanks that's all), say a warm goodbye and end your reply with [END_CALL].
+                """.formatted(languageRule, s.settings.tone(), lengthRule, customRule, verified);
+        return "{\"role\":\"system\",\"content\":" + Json.quote(prompt) + "}";
     }
 
     // --------------------------------------------------------- call records

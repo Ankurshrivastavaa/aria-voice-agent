@@ -33,7 +33,8 @@ import java.util.concurrent.Executors;
 public final class Main {
 
     private final OrderStore orders = new OrderStore();
-    private final AriaEngine engine = new AriaEngine(orders);
+    private final AiClient ai = AiClient.fromEnvironment();
+    private final AriaEngine engine = new AriaEngine(orders, ai);
 
     public static void main(String[] args) throws IOException {
         int port = port();
@@ -44,6 +45,11 @@ public final class Main {
         server.setExecutor(Executors.newCachedThreadPool());
         server.start();
         System.out.println("Aria is listening on http://localhost:" + port);
+        System.out.println(app.ai.enabled()
+                ? "AI mode ON: Whisper (" + app.ai.sttModel() + ") + "
+                        + app.ai.chatModel() + " via Groq"
+                : "AI mode OFF: set GROQ_API_KEY (env or .env file) for Whisper + Llama. "
+                        + "Running on built-in engine + browser voice.");
     }
 
     private static int port() {
@@ -62,12 +68,32 @@ public final class Main {
         String path = exchange.getRequestURI().getPath();
         String method = exchange.getRequestMethod();
         try {
-            String body = new String(exchange.getRequestBody().readAllBytes(),
-                    StandardCharsets.UTF_8);
+            byte[] rawBody = exchange.getRequestBody().readAllBytes();
+            String body = new String(rawBody, StandardCharsets.UTF_8);
             Map<String, Object> json = Json.parseObject(body);
 
             switch (path) {
-                case "/api/health" -> sendJson(exchange, 200, "{\"status\":\"ok\"}");
+                case "/api/health" -> sendJson(exchange, 200,
+                        "{\"status\":\"ok\",\"ai_enabled\":" + ai.enabled() + "}");
+                case "/api/config" -> sendJson(exchange, 200, "{"
+                        + "\"ai_enabled\":" + ai.enabled()
+                        + ",\"stt_model\":" + Json.quote(ai.enabled() ? ai.sttModel() : "browser")
+                        + ",\"chat_model\":" + Json.quote(ai.enabled() ? ai.chatModel() : "built-in")
+                        + "}");
+                case "/api/transcribe" -> {
+                    if (!ai.enabled()) {
+                        sendJson(exchange, 501, "{\"error\":\"AI transcription is not "
+                                + "configured. Set GROQ_API_KEY and restart.\"}");
+                    } else if (rawBody.length < 1000) {
+                        sendJson(exchange, 200, "{\"text\":\"\"}");
+                    } else {
+                        String contentType = exchange.getRequestHeaders()
+                                .getFirst("Content-Type");
+                        String text = ai.transcribe(rawBody, contentType);
+                        sendJson(exchange, 200,
+                                "{\"text\":" + Json.quote(text) + "}");
+                    }
+                }
                 case "/api/call/start" -> {
                     AriaEngine.Settings settings = AriaEngine.Settings.from(json);
                     AriaEngine.Session session = engine.startCall(settings);

@@ -1,6 +1,7 @@
 package com.aura.aria;
 
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Dependency-free tests: plain assertions in a main method, run by
@@ -13,7 +14,7 @@ public final class AriaEngineTest {
     private static int passed;
     private static int failed;
 
-    public static void main(String[] args) {
+    public static void main(String[] args) throws Exception {
         OrderStore orders = new OrderStore();
         AriaEngine engine = new AriaEngine(orders);
 
@@ -29,6 +30,7 @@ public final class AriaEngineTest {
         testToneChangesWording(engine);
         testHindiIntent(engine);
         testToolRefusesDirectly(orders);
+        testAiToolLoopWithMockModel();
 
         System.out.println("\n" + passed + " passed, " + failed + " failed");
         if (failed > 0) {
@@ -199,6 +201,63 @@ public final class AriaEngineTest {
         Map<String, Object> parsed = Json.parseObject("{\"a\":1,\"b\":\"x\"}");
         check("JSON parser round-trips basics",
                 Json.num(parsed, "a", 0) == 1 && "x".equals(Json.str(parsed, "b", "")));
+    }
+
+    /**
+     * The real-model path, verified with a fake model client (no network):
+     * the model asks for get_order_details, then cancel_order, the Java
+     * confirmation gate intercepts, and only the customer's "yes" cancels.
+     */
+    private static void testAiToolLoopWithMockModel() throws Exception {
+        AtomicInteger chatCalls = new AtomicInteger();
+        AiClient ai = new AiClient("test-key", "http://unused", "mock-llama", "mock-whisper") {
+            @Override
+            String transcribe(byte[] audio, String contentType) {
+                return "mera order kahan hai";
+            }
+
+            @Override
+            ChatResult chat(java.util.List<String> messages) {
+                int call = chatCalls.incrementAndGet();
+                return switch (call) {
+                    case 1 -> new ChatResult("", java.util.List.of(new ToolCall("c1",
+                            "get_order_details",
+                            "{\"order_id\":\"ORD-103\",\"phone_last4\":\"1177\"}")),
+                            "{\"role\":\"assistant\",\"content\":null}");
+                    case 2 -> new ChatResult("", java.util.List.of(new ToolCall("c2",
+                            "cancel_order",
+                            "{\"order_id\":\"ORD-103\",\"phone_last4\":\"1177\"}")),
+                            "{\"role\":\"assistant\",\"content\":null}");
+                    default -> new ChatResult(
+                            "Order ORD-103, Green Tea Face Wash + Toner, 850 rupees. "
+                                    + "Shall I cancel it?",
+                            java.util.List.of(),
+                            "{\"role\":\"assistant\",\"content\":\"confirm\"}");
+                };
+            }
+        };
+        check("AI client enabled with key", ai.enabled());
+        check("Whisper transcription parsed",
+                ai.transcribe(new byte[2048], "audio/webm").equals("mera order kahan hai"));
+
+        OrderStore orders = new OrderStore();
+        AriaEngine engine = new AriaEngine(orders, ai);
+        AriaEngine.Session session = engine.startCall(settings("Friendly", ""));
+        engine.greeting(session);
+        AriaEngine.Reply reply = engine.handle(session.id,
+                "Cancel my order ORD-103, phone 1177", settings("Friendly", ""));
+        check("AI called both tools", reply.toolsThisTurn().contains("get_order_details")
+                && reply.toolsThisTurn().contains("cancel_order"));
+        check("AI asked for confirmation before cancelling",
+                reply.text().contains("Shall I cancel")
+                        && orders.getOrderDetails("ORD-103", "1177").order().status
+                                == OrderStore.Status.PROCESSING);
+        reply = engine.handle(session.id, "yes", settings("Friendly", ""));
+        check("Customer yes cancels through Java gate",
+                reply.text().contains("Cancelled")
+                        && orders.getOrderDetails("ORD-103", "1177").order().status
+                                == OrderStore.Status.CANCELLED);
+        engine.endCall(session.id);
     }
 
     private static void check(String name, boolean condition) {

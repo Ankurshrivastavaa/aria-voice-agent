@@ -10,13 +10,32 @@ in **English, Hindi and Hinglish**.
 
 ## Run it
 
-You need a JDK 21+. Nothing else: no Maven download, no API keys, no
-`npm install`. The project has **zero external dependencies**.
+You need a JDK 21+. The project has **zero external dependencies** —
+no Maven download, no `npm install`.
 
 ```bash
 ./run.sh            # builds with javac, serves http://localhost:8080
 ./run-tests.sh      # runs the test suite
 ```
+
+On Windows, double-click `run.bat` instead.
+
+### Turn on the real AI models (recommended)
+
+With a free Groq API key, listening switches to **Whisper**
+(`whisper-large-v3-turbo` — far better with Indian accents and Hinglish
+than browser recognition) and Aria's brain becomes **Llama 3.3 70B** with
+tool calling. Policy and cancellation rules are still enforced in Java
+code, so the model cannot break them.
+
+1. Get a free key at https://console.groq.com → API Keys.
+2. Create a file named `.env` next to `run.bat` containing:
+   `GROQ_API_KEY=gsk_your_key_here` (see `.env.example`; `.env` is gitignored).
+3. Restart the app. The header shows **“AI mode · Whisper + Llama”**.
+
+Without a key the app still runs end-to-end on the built-in Java engine +
+browser voice, so the demo link never hard-fails — it just listens less
+well. Keep some Groq free-tier quota in reserve for evaluator test calls.
 
 Or with Maven / Docker:
 
@@ -53,7 +72,9 @@ flowchart LR
 
 The split is deliberate: the browser only moves audio. Everything that must
 be *correct* — verification, policy, cancellation rules, records — lives in
-Java, where it can be unit-tested.
+Java, where it can be unit-tested. In AI mode the browser records each
+utterance (voice-activity detection + echo cancellation), the Java server
+sends it to Whisper, and Llama replies through the same three tools.
 
 ## How each requirement is met
 
@@ -106,9 +127,10 @@ no new data collection, so it is accurate from the first call.
 
 - Speech recognition quality depends on the browser (Chrome is best) and
   needs internet; Hindi/Hinglish recognition is good but not perfect.
-- The conversation engine is deterministic Java, not an LLM (see
-  DECISIONS.md). Unusual phrasings get a clarifying question or a human
-  offer instead of a guessed answer — safe, but narrower than an LLM.
+- AI mode needs a Groq key and internet; if the model is unreachable
+  mid-call, that turn falls back to the deterministic Java engine instead
+  of dropping the call. Without a key, unusual phrasings get a clarifying
+  question or a human offer instead of a guessed answer.
 - Voices differ per machine; the panel lists whatever the browser offers.
 - Call history is a JSON-lines file. On free hosting with an ephemeral disk
   it resets when the instance restarts; a database is the production fix.
@@ -119,6 +141,7 @@ no new data collection, so it is accurate from the first call.
 src/main/java/com/aura/aria/
   Main.java        HTTP server + API routes (JDK built-in server)
   AriaEngine.java  language, intent, policy, tools, call records, dashboard
+  AiClient.java    Whisper transcription + Llama chat with tool calling (Groq)
   OrderStore.java  mock orders; verification + cancel rules enforced here
   Json.java        tiny dependency-free JSON reader/writer
 src/main/resources/static/
