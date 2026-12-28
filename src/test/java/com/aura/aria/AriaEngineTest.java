@@ -27,6 +27,7 @@ public final class AriaEngineTest {
         testOffTopicAndUnknown(engine);
         testCustomInstructionCannotOverridePolicy(engine);
         testToneChangesWording(engine);
+        testHindiIntent(engine);
         testToolRefusesDirectly(orders);
 
         System.out.println("\n" + passed + " passed, " + failed + " failed");
@@ -172,6 +173,19 @@ public final class AriaEngineTest {
                 && formal.text().startsWith("Certainly"));
         engine.endCall(formalCall);
         engine.endCall(friendlyCall);
+    }
+
+    private static void testHindiIntent(AriaEngine engine) {
+        String call = newCall(engine);
+        AriaEngine.Reply reply = say(engine, call, "मेरा ऑर्डर कहाँ है?");
+        check("Hindi status question understood and answered in Hindi",
+                reply.language() == AriaEngine.Language.HINDI
+                        && reply.text().contains("ऑर्डर आईडी"));
+        reply = say(engine, call, "ORD-101, 4321");
+        check("Hindi call stays Hindi after neutral reply",
+                reply.language() == AriaEngine.Language.HINDI
+                        && reply.text().contains("Out for Delivery"));
+        engine.endCall(call);
     }
 
     private static void testToolRefusesDirectly(OrderStore orders) {

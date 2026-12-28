@@ -383,13 +383,14 @@ final class AriaEngine {
         // 2. Explicit human request and damaged goods go to a person.
         if (containsAny(lower, "human", "real person", "representative", "customer care executive",
                 "talk to someone", "speak to someone", "insaan se", "aadmi se baat",
-                "agent se baat", "manager se baat")) {
+                "agent se baat", "manager se baat",
+                "इंसान से", "व्यक्ति से बात", "किसी से बात करनी")) {
             s.intent = "TRANSFER_TO_HUMAN";
             return transfer(s, tools, "Customer asked to speak to a human.");
         }
         boolean damaged = containsAny(lower, "damaged", "broken", "cracked", "leaking", "leaked",
                 "defective", "defect", "toota", "toot gaya", "toot gayi", "kharab aaya",
-                "kharab nikla", "phata", "spilled");
+                "kharab nikla", "phata", "spilled", "टूटा", "टूट गया", "खराब आया", "क्षतिग्रस्त", "लीक");
         if (damaged) {
             s.intent = "DAMAGED_ITEM";
             absorbOrderDetails(s, lower);
@@ -411,13 +412,16 @@ final class AriaEngine {
         }
 
         // 3. Order actions: cancel, track, return.
-        boolean wantsCancel = containsAny(lower, "cancel", "radd", "band kar do", "band kardo");
+        boolean wantsCancel = containsAny(lower, "cancel", "radd", "band kar do", "band kardo",
+                "रद्द");
         boolean wantsStatus = containsAny(lower, "where is my order", "where is the order",
                 "track", "order status", "status of", "kahan hai", "kab aayega", "kab milega",
                 "kab tak", "delivery kab", "order kahan", "my order", "mera order",
-                "when will it", "when will my", "expected delivery");
+                "when will it", "when will my", "expected delivery",
+                "कहाँ है", "कब आएगा", "कब मिलेगा", "स्थिति", "ट्रैक", "मेरा ऑर्डर");
         boolean wantsReturn = containsAny(lower, "return", "refund", "wapas karna",
-                "wapas kar", "paisa wapas", "money back", "send it back", "bhej dunga wapas");
+                "wapas kar", "paisa wapas", "money back", "send it back", "bhej dunga wapas",
+                "वापस करना", "रिटर्न", "पैसे वापस");
         boolean gaveOrderDetails = absorbOrderDetails(s, lower);
 
         if (wantsCancel) {
@@ -435,7 +439,7 @@ final class AriaEngine {
                 || !"NONE".equals(s.pendingAction)) {
             // Opened-product returns are refused by policy, no lookup needed.
             if (wantsReturn && containsAny(lower, "opened", "used it", "already used",
-                    "khol liya", "use kar liya", "half used", "aadha")) {
+                    "khol liya", "use kar liya", "half used", "aadha", "खोल लिया", "इस्तेमाल कर लिया")) {
                 s.pendingAction = "NONE";
                 s.events.add("Return refused: opened or used product.");
                 return Outcome.of(toneSorry(s) + say(s,
@@ -466,13 +470,13 @@ final class AriaEngine {
 
         // 5. Greetings, thanks, goodbye.
         if (containsAny(lower, "bye", "goodbye", "that's all", "that is all", "bas itna hi",
-                "no thanks", "nothing else")) {
+                "no thanks", "nothing else", "अलविदा", "बस इतना ही")) {
             return Outcome.ending(say(s,
                     "Thank you for calling Aura Skincare. Have a lovely day!",
                     "ऑरा स्किनकेयर को कॉल करने के लिए धन्यवाद। आपका दिन शुभ हो!",
                     "Aura Skincare ko call karne ke liye shukriya. Aapka din achha ho!"));
         }
-        if (containsAny(lower, "thank", "shukriya", "dhanyavaad", "dhanyavad")) {
+        if (containsAny(lower, "thank", "shukriya", "dhanyavaad", "dhanyavad", "धन्यवाद", "शुक्रिया")) {
             return Outcome.of(say(s,
                     "You're most welcome. Is there anything else I can help with?",
                     "आपका बहुत स्वागत है। क्या मैं आपकी किसी और चीज़ में मदद कर सकती हूँ?",
@@ -510,7 +514,8 @@ final class AriaEngine {
 
     private Outcome policyAnswer(Session s, String lower) {
         if (containsAny(lower, "shipping charge", "delivery charge", "shipping cost",
-                "delivery fee", "shipping fee", "kitna shipping", "delivery kitne")) {
+                "delivery fee", "shipping fee", "kitna shipping", "delivery kitne",
+                "शिपिंग चार्ज", "डिलीवरी चार्ज", "शिपिंग कितना")) {
             s.intent = "SHIPPING_POLICY";
             return Outcome.of(toneOpen(s, say(s,
                     "Shipping is free on orders of 499 rupees and above. Below that, it is 50 rupees.",
@@ -522,7 +527,7 @@ final class AriaEngine {
                     " Delivery mein 3 se 5 business days lagte hain."));
         }
         if (containsAny(lower, "how long", "delivery time", "kitne din", "days to deliver",
-                "when will i get", "shipping time")) {
+                "when will i get", "shipping time", "कितने दिन", "डिलीवरी में कितना")) {
             s.intent = "SHIPPING_POLICY";
             return Outcome.of(say(s,
                     "Delivery takes 3 to 5 business days.",
@@ -534,7 +539,7 @@ final class AriaEngine {
                     " 499 rupees aur usse zyada par shipping free hai, warna 50 rupees."));
         }
         if (containsAny(lower, "cash on delivery", "cod", "cash mein", "door par payment",
-                "payment at the door", "pay at delivery")) {
+                "payment at the door", "pay at delivery", "कैश ऑन डिलीवरी")) {
             s.intent = "COD_POLICY";
             return Outcome.of(say(s,
                     "Cash on Delivery is available for orders up to 2,500 rupees. You can pay cash or UPI at the door.",
@@ -542,7 +547,7 @@ final class AriaEngine {
                     "Cash on Delivery 2,500 rupees tak ke orders ke liye available hai. Aap door par cash ya UPI se pay kar sakte hain."));
         }
         if (containsAny(lower, "return policy", "return kaise", "returns work",
-                "return window", "how many days to return")) {
+                "return window", "how many days to return", "रिटर्न नीति", "रिटर्न कैसे")) {
             s.intent = "RETURN_OR_REFUND";
             return Outcome.of(say(s,
                     "Returns are accepted within 7 days of delivery, only for unopened, unused items in the original packaging.",
@@ -553,7 +558,7 @@ final class AriaEngine {
                     " यदि आप मुझे अपना ऑर्डर आईडी और फ़ोन के अंतिम 4 अंक दें, तो मैं आपका ऑर्डर जाँच सकती हूँ।",
                     " Agar aap mujhe apna order ID aur phone ke last 4 digits dein, to main aapka order check kar sakti hoon."));
         }
-        if (containsAny(lower, "discount", "offer", "coupon", "promo", "sale chal")) {
+        if (containsAny(lower, "discount", "offer", "coupon", "promo", "sale chal", "ऑफ़र", "छूट")) {
             s.intent = "OFFER_ENQUIRY";
             String offer = offerSentence(s);
             if (!offer.isBlank()) {
@@ -566,7 +571,7 @@ final class AriaEngine {
         }
         if (containsAny(lower, "rash", "allergy", "allergic", "side effect", "pregnant",
                 "doctor", "medical", "skin problem", "acne cure", "eczema", "burning sensation",
-                "jalan", "khujli", "daane")) {
+                "jalan", "khujli", "daane", "डॉक्टर", "एलर्जी", "खुजली", "जलन")) {
             s.intent = "HEALTH_QUESTION";
             return Outcome.of(toneSorry(s) + say(s,
                     "I can't give medical or skin-health advice. Please speak to a doctor about that. I can still help with your order, though.",
@@ -890,18 +895,19 @@ final class AriaEngine {
     private boolean isYes(String lower) {
         return containsWord(lower, "yes", "yeah", "yep", "haan", "ha ji", "ji haan",
                 "theek hai", "thik hai", "okay", "ok", "confirm", "kar do", "kardo",
-                "bilkul", "sure", "please do", "go ahead");
+                "bilkul", "sure", "please do", "go ahead", "हाँ", "जी हाँ", "ठीक है", "कर दो");
     }
 
     private boolean isNo(String lower) {
         // Word-boundary matching matters here: a plain substring search for
         // "no" also matches "now", "know" and "nothing".
         return containsWord(lower, "no", "nahi", "nahin", "mat karo", "mat karna",
-                "rehne do", "don't", "do not", "not now", "cancel mat");
+                "rehne do", "don't", "do not", "not now", "cancel mat",
+                "नहीं", "मत करो", "रहने दो");
     }
 
     private boolean containsWord(String text, String... phrases) {
-        String padded = " " + text.replaceAll("[^a-z']+", " ") + " ";
+        String padded = " " + text.replaceAll("[^\\p{L}']+", " ") + " ";
         for (String phrase : phrases) {
             if (padded.contains(" " + phrase + " ")) {
                 return true;
