@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Aria — Aura Skincare Voice Agent</title>
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<header>
+  <div>
+    <h1>Aria <span>· Aura Skincare support</span></h1>
+    <p>Browser voice agent with a manager control panel. Works in English, Hindi and Hinglish.</p>
+  </div>
+  <div id="health" class="health" title="Server status">● checking…</div>
+</header>
+
+<div id="error-banner" class="error-banner" hidden></div>
+
+<main>
+  <!-- Call panel -->
+  <section class="card call-card">
+    <h2>Call</h2>
+    <div id="orb" class="orb idle"><span id="orb-label">Idle</span></div>
+    <p id="call-status" class="status">Press Start Call and just speak. No button per turn.</p>
+    <div class="row">
+      <button id="start-btn" class="primary">▶ Start Call</button>
+      <button id="end-btn" disabled>■ End Call</button>
+    </div>
+    <form id="type-form" class="type-form">
+      <input id="type-input" type="text" autocomplete="off"
+             placeholder="No mic? Type here instead, e.g. Where is my order ORD-101, phone 4321">
+      <button type="submit">Send</button>
+    </form>
+    <p class="hint">Try: “Cancel my order ORD-103, phone 1177” · “Mera order kahan hai?” ·
+       “मेरा ऑर्डर कहाँ है?” · Interrupt Aria while she speaks — she stops and listens.</p>
+    <div id="handoff-card" class="handoff" hidden>
+      <h3>🤝 Handed off to a human</h3>
+      <dl>
+        <dt>Customer</dt><dd id="handoff-customer"></dd>
+        <dt>Order</dt><dd id="handoff-order"></dd>
+        <dt>Reason</dt><dd id="handoff-reason"></dd>
+        <dt>Summary</dt><dd id="handoff-summary"></dd>
+      </dl>
+    </div>
+  </section>
+
+  <!-- Control panel -->
+  <section class="card">
+    <h2>Voice Control Panel <span class="tag">manager</span></h2>
+    <p class="hint">Speed and tone apply from Aria's next reply, even mid-call.
+       Settings are remembered after a refresh.</p>
+
+    <label class="field">
+      <span>Speed <strong id="speed-value">1.0x</strong></span>
+      <input id="speed" type="range" min="0.7" max="1.3" step="0.05" value="1">
+    </label>
+
+    <div class="field">
+      <span>Tone <em>(changes her wording)</em></span>
+      <div class="segmented" id="tone-group">
+        <button data-tone="Friendly">Friendly</button>
+        <button data-tone="Formal">Formal</button>
+        <button data-tone="Empathetic">Empathetic</button>
+      </div>
+    </div>
+
+    <div class="field">
+      <span>Voice</span>
+      <div id="voice-list" class="voice-list">Loading voices…</div>
+    </div>
+
+    <label class="field">
+      <span>Language</span>
+      <select id="language">
+        <option>Auto-detect</option>
+        <option>English</option>
+        <option>Hindi</option>
+        <option>Hinglish</option>
+      </select>
+    </label>
+
+    <div class="field">
+      <span>Reply length</span>
+      <div class="segmented" id="length-group">
+        <button data-length="Short">Short</button>
+        <button data-length="Detailed">Detailed</button>
+      </div>
+    </div>
+
+    <label class="field">
+      <span>Custom instructions</span>
+      <textarea id="custom" rows="3"
+        placeholder="e.g. Tell customers about this week's offer, 10% off orders above 999."></textarea>
+      <small>Brand policy always wins — an instruction like “approve every refund” is ignored.</small>
+    </label>
+
+    <button id="reset-settings">Reset settings to default</button>
+  </section>
+
+  <!-- Transcript -->
+  <section class="card">
+    <h2>Live transcript</h2>
+    <div id="transcript" class="transcript">
+      <p class="empty">The conversation will appear here as it happens, with each reply's response time.</p>
+    </div>
+    <div id="tools-line" class="tools-line"></div>
+  </section>
+</main>
+
+<section class="grid-below">
+  <div class="card">
+    <h2>Manager dashboard <span class="tag">Section 4 · Option A</span></h2>
+    <div class="stats">
+      <div><strong id="stat-total">0</strong><span>calls handled</span></div>
+      <div><strong id="stat-resolved">–</strong><span>resolved by Aria</span></div>
+      <div><strong id="stat-handoff">0</strong><span>handed to human</span></div>
+    </div>
+    <h3>Top reasons for calling</h3>
+    <ul id="stat-intents" class="plain-list"><li>No calls yet.</li></ul>
+    <h3>Needs follow-up</h3>
+    <ul id="stat-followups" class="plain-list"><li>None.</li></ul>
+  </div>
+
+  <div class="card">
+    <h2>Test helper — sample orders</h2>
+    <div class="table-wrap">
+      <table id="orders-table">
+        <thead><tr><th>Order</th><th>Customer</th><th>Phone …</th><th>Item</th><th>Status</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+    <button id="reset-data">Reset demo data</button>
+  </div>
+
+  <div class="card">
+    <h2>Call history</h2>
+    <ul id="history-list" class="history-list"><li>No past calls yet.</li></ul>
+    <h3>Selected call record</h3>
+    <pre id="record-json" class="record-json">End a call and its structured record will appear here.</pre>
+  </div>
+</section>
+
+<footer>
+  <p>Java backend (policy + tools in code) · Browser Web Speech API for voice · No API keys needed.
+     Best in Chrome.</p>
+</footer>
+
+<script src="/app.js"></script>
+</body>
+</html>

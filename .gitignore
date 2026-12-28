@@ -4,3 +4,5 @@ out/
 data/
 *.class
 .DS_Store
+out/
+out-test/

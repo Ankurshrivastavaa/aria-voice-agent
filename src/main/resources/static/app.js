@@ -1,0 +1,487 @@
+"use strict";
+/*
+ * Aria frontend.
+ *
+ * Voice is the browser's Web Speech API: SpeechRecognition for listening,
+ * speechSynthesis for speaking. That gives English/Hindi voices, speed
+ * control and interruption with no API key and no per-minute cost.
+ * Everything that must be correct (policy, verification, cancellation
+ * rules, call records) lives in the Java backend; this file only moves
+ * audio and settings around.
+ */
+
+const $ = (id) => document.getElementById(id);
+const DEFAULT_SETTINGS = {
+  speed: 1.0, tone: "Friendly", voice: "", language: "Auto-detect",
+  reply_length: "Short", custom_instructions: ""
+};
+
+let settings = loadSettings();
+let callId = null;
+let callActive = false;
+let speaking = false;
+let currentUtteranceText = "";
+let recognition = null;
+let recognitionWanted = false;
+let silenceTimer = null;
+let silenceCheckIns = 0;
+let lastReplyLanguage = "English";
+let voices = [];
+
+function loadSettings() {
+  try {
+    return { ...DEFAULT_SETTINGS, ...JSON.parse(localStorage.getItem("aria-settings") || "{}") };
+  } catch {
+    return { ...DEFAULT_SETTINGS };
+  }
+}
+function saveSettings() {
+  localStorage.setItem("aria-settings", JSON.stringify(settings));
+}
+function showError(message) {
+  const banner = $("error-banner");
+  banner.textContent = message;
+  banner.hidden = !message;
+}
+function setStatus(state, text) {
+  const orb = $("orb");
+  orb.className = "orb " + state;
+  $("orb-label").textContent =
+    state === "listening" ? "Listening" :
+    state === "thinking" ? "Thinking" :
+    state === "speaking" ? "Speaking" : "Idle";
+  if (text) $("call-status").textContent = text;
+}
+function nowClock() {
+  return new Date().toLocaleTimeString("en-IN", { hour12: false });
+}
+function addLine(speaker, text, latencyMs) {
+  const box = $("transcript");
+  const empty = box.querySelector(".empty");
+  if (empty) empty.remove();
+  const div = document.createElement("div");
+  div.className = "line " + (speaker === "Aria" ? "aria" : "customer");
+  div.textContent = text;
+  const meta = document.createElement("span");
+  meta.className = "meta";
+  meta.textContent = speaker + " · " + nowClock() +
+    (latencyMs != null ? " · response time " + (latencyMs / 1000).toFixed(2) + "s" : "");
+  div.appendChild(meta);
+  box.appendChild(div);
+  box.scrollTop = box.scrollHeight;
+}
+
+async function api(path, body) {
+  const response = await fetch(path, body ? {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body)
+  } : undefined);
+  if (!response.ok) {
+    let detail = response.status;
+    try { detail = (await response.json()).error || detail; } catch { /* keep status */ }
+    throw new Error("Server said: " + detail);
+  }
+  return response.json();
+}
+
+/* ------------------------------------------------------------- settings UI */
+
+function syncSettingsUi() {
+  $("speed").value = settings.speed;
+  $("speed-value").textContent = Number(settings.speed).toFixed(2).replace(/0$/, "") + "x";
+  $("language").value = settings.language;
+  $("custom").value = settings.custom_instructions;
+  document.querySelectorAll("#tone-group button").forEach((b) =>
+    b.classList.toggle("active", b.dataset.tone === settings.tone));
+  document.querySelectorAll("#length-group button").forEach((b) =>
+    b.classList.toggle("active", b.dataset.length === settings.reply_length));
+  renderVoices();
+}
+
+$("speed").addEventListener("input", (e) => {
+  settings.speed = Number(e.target.value);
+  $("speed-value").textContent = settings.speed.toFixed(2).replace(/0$/, "") + "x";
+  saveSettings(); // applies from Aria's next reply, even mid-call
+});
+$("tone-group").addEventListener("click", (e) => {
+  if (!e.target.dataset.tone) return;
+  settings.tone = e.target.dataset.tone;
+  saveSettings(); syncSettingsUi();
+});
+$("length-group").addEventListener("click", (e) => {
+  if (!e.target.dataset.length) return;
+  settings.reply_length = e.target.dataset.length;
+  saveSettings(); syncSettingsUi();
+});
+$("language").addEventListener("change", (e) => {
+  settings.language = e.target.value;
+  saveSettings(); restartRecognition();
+});
+$("custom").addEventListener("input", (e) => {
+  settings.custom_instructions = e.target.value;
+  saveSettings();
+});
+$("reset-settings").addEventListener("click", () => {
+  settings = { ...DEFAULT_SETTINGS };
+  saveSettings(); syncSettingsUi();
+});
+
+/* ------------------------------------------------------------------ voices */
+
+function pickVoiceOptions() {
+  const all = speechSynthesis.getVoices();
+  if (!all.length) return [];
+  const wanted = [];
+  const add = (voice) => {
+    if (voice && !wanted.some((v) => v.name === voice.name)) wanted.push(voice);
+  };
+  add(all.find((v) => v.lang && v.lang.toLowerCase().startsWith("hi")));
+  add(all.find((v) => v.lang === "en-IN"));
+  const femaleHints = ["veena", "heera", "priya", "zira", "aria", "jenny",
+    "samantha", "google uk english female", "microsoft aria"];
+  for (const hint of femaleHints) {
+    add(all.find((v) => v.name.toLowerCase().includes(hint)));
+    if (wanted.length >= 4) break;
+  }
+  for (const voice of all) {
+    if (wanted.length >= 4) break;
+    add(voice);
+  }
+  return wanted.slice(0, 4);
+}
+
+function renderVoices() {
+  voices = pickVoiceOptions();
+  const list = $("voice-list");
+  if (!voices.length) {
+    list.textContent = "No voices reported by this browser yet.";
+    return;
+  }
+  if (!voices.some((v) => v.name === settings.voice)) {
+    settings.voice = voices[0].name;
+    saveSettings();
+  }
+  list.innerHTML = "";
+  for (const voice of voices) {
+    const row = document.createElement("div");
+    row.className = "voice-option" + (voice.name === settings.voice ? " active" : "");
+    const label = document.createElement("span");
+    label.textContent = voice.name + " (" + voice.lang + ")";
+    const preview = document.createElement("button");
+    preview.type = "button";
+    preview.textContent = "▶ Preview";
+    preview.addEventListener("click", () => {
+      settings.voice = voice.name;
+      saveSettings(); renderVoices();
+      speak("Hi, I'm Aria from Aura Skincare. How can I help you today?", "English", voice);
+    });
+    row.append(label, preview);
+    list.appendChild(row);
+  }
+}
+if ("speechSynthesis" in window) {
+  speechSynthesis.onvoiceschanged = renderVoices;
+}
+
+function voiceFor(language, explicitVoice) {
+  if (explicitVoice) return explicitVoice;
+  const all = speechSynthesis.getVoices();
+  if (language === "Hindi") {
+    const hindi = all.find((v) => v.lang && v.lang.toLowerCase().startsWith("hi"));
+    if (hindi) return hindi;
+  }
+  return all.find((v) => v.name === settings.voice) || voices[0] || null;
+}
+
+/** Speaks text; resolves when finished or interrupted. */
+function speak(text, language, explicitVoice) {
+  return new Promise((resolve) => {
+    if (!("speechSynthesis" in window)) { resolve(); return; }
+    speechSynthesis.cancel();
+    const utterance = new SpeechSynthesisUtterance(text);
+    utterance.voice = voiceFor(language, explicitVoice);
+    utterance.lang = language === "Hindi" ? "hi-IN" : "en-IN";
+    utterance.rate = settings.speed;
+    utterance.pitch = settings.tone === "Formal" ? 0.95
+      : settings.tone === "Empathetic" ? 1.05 : 1.1;
+    currentUtteranceText = text;
+    speaking = true;
+    if (callActive) setStatus("speaking", "Aria is speaking — talk over her to interrupt.");
+    utterance.onend = utterance.onerror = () => {
+      speaking = false;
+      currentUtteranceText = "";
+      if (callActive) {
+        setStatus("listening", "Listening… just speak.");
+        armSilenceTimer();
+      }
+      resolve();
+    };
+    speechSynthesis.speak(utterance);
+  });
+}
+
+/* -------------------------------------------------------------- recognition */
+
+function recognitionLanguage() {
+  if (settings.language === "Hindi") return "hi-IN";
+  if (settings.language === "English" || settings.language === "Hinglish") return "en-IN";
+  return lastReplyLanguage === "Hindi" ? "hi-IN" : "en-IN"; // Auto-detect
+}
+
+function startRecognition() {
+  const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!Recognition) {
+    showError("This browser has no speech recognition (Chrome works best). " +
+      "You can still type below — Aria will reply by voice and text.");
+    return;
+  }
+  recognitionWanted = true;
+  recognition = new Recognition();
+  recognition.continuous = true;
+  recognition.interimResults = true;
+  recognition.lang = recognitionLanguage();
+
+  recognition.onresult = (event) => {
+    for (let i = event.resultIndex; i < event.results.length; i++) {
+      const result = event.results[i];
+      const transcript = result[0].transcript.trim();
+      if (!transcript) continue;
+      resetSilence();
+      if (speaking) {
+        // Barge-in: real speech stops Aria; her own echo and light
+        // background noise (short, low confidence) do not.
+        const words = transcript.split(/\s+/).length;
+        if (words >= 3 && !isEcho(transcript)) {
+          speechSynthesis.cancel();
+          speaking = false;
+        } else {
+          continue;
+        }
+      }
+      if (result.isFinal) {
+        const confidence = result[0].confidence || 1;
+        if (confidence < 0.4 && transcript.split(/\s+/).length < 3) continue; // noise
+        sendMessage(transcript);
+      }
+    }
+  };
+  recognition.onerror = (event) => {
+    if (event.error === "not-allowed" || event.error === "service-not-allowed") {
+      recognitionWanted = false;
+      showError("Microphone is blocked. Allow mic access in the address bar, " +
+        "or type below instead — the call still works.");
+      setStatus("idle", "Microphone blocked — typing mode.");
+    } else if (event.error === "network") {
+      showError("Speech recognition network error. Check your connection, or type below.");
+    }
+    // "no-speech" / "aborted" are normal; onend restarts us.
+  };
+  recognition.onend = () => {
+    if (recognitionWanted && callActive) {
+      try { recognition.start(); } catch { /* already running */ }
+    }
+  };
+  try { recognition.start(); } catch { /* already running */ }
+}
+
+function stopRecognition() {
+  recognitionWanted = false;
+  if (recognition) {
+    try { recognition.stop(); } catch { /* not running */ }
+    recognition = null;
+  }
+}
+function restartRecognition() {
+  if (!callActive) return;
+  stopRecognition();
+  startRecognition();
+}
+
+/** True when the mic is mostly hearing Aria's own voice from the speaker. */
+function isEcho(heard) {
+  const norm = (t) => t.toLowerCase().replace(/[^a-z0-9\s]/g, "").split(/\s+/).filter(Boolean);
+  const heardWords = norm(heard);
+  const spoken = new Set(norm(currentUtteranceText));
+  if (!heardWords.length || !spoken.size) return false;
+  const overlap = heardWords.filter((w) => spoken.has(w)).length;
+  return overlap / heardWords.length > 0.6;
+}
+
+/* ------------------------------------------------------------------ silence */
+
+function armSilenceTimer() {
+  clearTimeout(silenceTimer);
+  if (!callActive) return;
+  silenceTimer = setTimeout(async () => {
+    if (!callActive || speaking) return;
+    if (silenceCheckIns === 0) {
+      silenceCheckIns++;
+      const line = lastReplyLanguage === "Hindi"
+        ? "क्या आप अभी भी वहाँ हैं? मैं सुन रही हूँ।"
+        : lastReplyLanguage === "Hinglish"
+          ? "Kya aap abhi bhi wahan hain? Main sun rahi hoon."
+          : "Are you still there? I'm listening.";
+      addLine("Aria", line);
+      await speak(line, lastReplyLanguage);
+    } else {
+      const bye = lastReplyLanguage === "Hindi"
+        ? "लगता है आप व्यस्त हैं। ऑरा स्किनकेयर को कॉल करने के लिए धन्यवाद, अलविदा!"
+        : "It sounds like you're busy. Thank you for calling Aura Skincare, goodbye!";
+      addLine("Aria", bye);
+      await speak(bye, lastReplyLanguage);
+      endCall();
+    }
+  }, 15000);
+}
+function resetSilence() {
+  silenceCheckIns = 0;
+  clearTimeout(silenceTimer);
+}
+
+/* -------------------------------------------------------------------- calls */
+
+async function startCall() {
+  showError("");
+  try {
+    const data = await api("/api/call/start", { settings });
+    callId = data.call_id;
+    callActive = true;
+    silenceCheckIns = 0;
+    lastReplyLanguage = data.language;
+    $("start-btn").disabled = true;
+    $("end-btn").disabled = false;
+    $("handoff-card").hidden = true;
+    $("tools-line").textContent = "";
+    addLine("Aria", data.reply);
+    startRecognition();
+    await speak(data.reply, data.language);
+  } catch (error) {
+    showError("Could not start the call. " + error.message);
+    setStatus("idle", "Server unreachable — is the Java app running?");
+  }
+}
+
+async function sendMessage(text) {
+  if (!text.trim()) return;
+  const sentAt = performance.now();
+  addLine("Customer", text);
+  resetSilence();
+  try {
+    if (!callActive) await startCall();
+    setStatus("thinking", "Aria is thinking…");
+    const data = await api("/api/call/message", {
+      call_id: callId, text, settings // settings ride along: mid-call changes apply now
+    });
+    const latencyMs = Math.round(performance.now() - sentAt);
+    lastReplyLanguage = data.language;
+    addLine("Aria", data.reply, latencyMs);
+    if (data.tools_used && data.tools_used.length) {
+      $("tools-line").textContent = "Tools used this turn: " + data.tools_used.join(", ");
+    }
+    if (data.handoff) {
+      $("handoff-customer").textContent = data.handoff.customer;
+      $("handoff-order").textContent = data.handoff.order_id;
+      $("handoff-reason").textContent = data.handoff.reason;
+      $("handoff-summary").textContent = data.handoff.summary;
+      $("handoff-card").hidden = false;
+    }
+    await speak(data.reply, data.language);
+    if (data.end_call && callActive) await endCall();
+    else if (settings.language === "Auto-detect") restartRecognition();
+  } catch (error) {
+    showError("Something went wrong mid-call. " + error.message);
+    setStatus("idle", "Call interrupted — press Start Call to retry.");
+  }
+}
+
+async function endCall() {
+  if (!callId) return;
+  callActive = false;
+  clearTimeout(silenceTimer);
+  stopRecognition();
+  if ("speechSynthesis" in window) speechSynthesis.cancel();
+  speaking = false;
+  $("start-btn").disabled = false;
+  $("end-btn").disabled = true;
+  setStatus("idle", "Call ended. Record saved below.");
+  try {
+    const record = await api("/api/call/end", { call_id: callId });
+    $("record-json").textContent = JSON.stringify(record, null, 2);
+  } catch (error) {
+    showError("Could not save the call record. " + error.message);
+  }
+  callId = null;
+  refreshPanels();
+}
+
+$("start-btn").addEventListener("click", startCall);
+$("end-btn").addEventListener("click", endCall);
+$("type-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const input = $("type-input");
+  const text = input.value;
+  input.value = "";
+  sendMessage(text);
+});
+
+/* ------------------------------------------------------- dashboard / history */
+
+async function refreshPanels() {
+  try {
+    const [orders, dashboard, history] = await Promise.all([
+      api("/api/orders"), api("/api/dashboard"), api("/api/calls")
+    ]);
+    const tbody = document.querySelector("#orders-table tbody");
+    tbody.innerHTML = "";
+    for (const order of orders) {
+      const row = document.createElement("tr");
+      row.innerHTML = "";
+      [order.order_id, order.customer, "…" + order.phone_last4,
+       order.item, order.status].forEach((value) => {
+        const cell = document.createElement("td");
+        cell.textContent = value;
+        row.appendChild(cell);
+      });
+      tbody.appendChild(row);
+    }
+    $("stat-total").textContent = dashboard.total_calls;
+    $("stat-resolved").textContent =
+      dashboard.total_calls ? dashboard.resolved_percent + "%" : "–";
+    $("stat-handoff").textContent = dashboard.handed_off;
+    $("stat-intents").innerHTML = dashboard.top_intents.length
+      ? dashboard.top_intents.map((i) =>
+          "<li>" + i.intent.replaceAll("_", " ") + " — " + i.count + "</li>").join("")
+      : "<li>No calls yet.</li>";
+    $("stat-followups").innerHTML = dashboard.follow_ups.length
+      ? dashboard.follow_ups.map((f) => "<li>" + f + "</li>").join("")
+      : "<li>None.</li>";
+
+    const list = $("history-list");
+    list.innerHTML = history.length ? "" : "<li>No past calls yet.</li>";
+    [...history].reverse().forEach((record) => {
+      const item = document.createElement("li");
+      item.textContent = record.call_id + " · " + record.customer_intent.replaceAll("_", " ") +
+        " · " + record.resolution_status + " · " + record.language;
+      item.title = "Open this call record";
+      item.addEventListener("click", () => {
+        $("record-json").textContent = JSON.stringify(record, null, 2);
+      });
+      list.appendChild(item);
+    });
+    const health = $("health");
+    health.textContent = "● server online";
+    health.className = "health ok";
+  } catch {
+    const health = $("health");
+    health.textContent = "● server offline";
+    health.className = "health bad";
+  }
+}
+$("reset-data").addEventListener("click", async () => {
+  await api("/api/orders/reset", {});
+  refreshPanels();
+});
+
+syncSettingsUi();
+refreshPanels();
