@@ -27,6 +27,11 @@ let silenceTimer = null;
 let silenceCheckIns = 0;
 let lastReplyLanguage = "English";
 let voices = [];
+let lastSpokenText = "";       // for echo suppression after Aria finishes
+let lastSpokenEndedAt = 0;
+let messageBusy = false;       // queue user turns while Aria is thinking
+const messageQueue = [];
+let recognitionRestartDelay = 250;
 
 function loadSettings() {
   try {
@@ -51,6 +56,8 @@ function setStatus(state, text) {
     state === "thinking" ? "Thinking" :
     state === "speaking" ? "Speaking" : "Idle";
   if (text) $("call-status").textContent = text;
+  const wave = $("waveform");
+  if (wave) wave.className = "waveform " + state;
 }
 function nowClock() {
   return new Date().toLocaleTimeString("en-IN", { hour12: false });
@@ -129,25 +136,35 @@ $("reset-settings").addEventListener("click", () => {
 
 /* ------------------------------------------------------------------ voices */
 
+function voiceScore(voice) {
+  const name = voice.name.toLowerCase();
+  const lang = (voice.lang || "").toLowerCase();
+  let score = 0;
+  // Natural / neural voices sound dramatically less robotic.
+  if (name.includes("natural") || name.includes("neural")) score += 50;
+  if (name.includes("online")) score += 25;
+  // Known good female voices, Indian first.
+  const favourites = ["neerja", "aria", "jenny", "veena", "heera", "priya",
+    "zira", "samantha", "google uk english female", "microsoft aria"];
+  favourites.forEach((fav, i) => { if (name.includes(fav)) score += 40 - i * 3; });
+  if (lang === "en-in") score += 30;
+  if (lang.startsWith("hi")) score += 28;
+  if (lang.startsWith("en")) score += 10;
+  if (name.includes("male") || name.includes("david") || name.includes("ravi")) score -= 15;
+  return score;
+}
+
 function pickVoiceOptions() {
   const all = speechSynthesis.getVoices();
   if (!all.length) return [];
+  const ranked = [...all].sort((a, b) => voiceScore(b) - voiceScore(a));
   const wanted = [];
   const add = (voice) => {
     if (voice && !wanted.some((v) => v.name === voice.name)) wanted.push(voice);
   };
-  add(all.find((v) => v.lang && v.lang.toLowerCase().startsWith("hi")));
-  add(all.find((v) => v.lang === "en-IN"));
-  const femaleHints = ["veena", "heera", "priya", "zira", "aria", "jenny",
-    "samantha", "google uk english female", "microsoft aria"];
-  for (const hint of femaleHints) {
-    add(all.find((v) => v.name.toLowerCase().includes(hint)));
-    if (wanted.length >= 4) break;
-  }
-  for (const voice of all) {
-    if (wanted.length >= 4) break;
-    add(voice);
-  }
+  add(ranked.find((v) => (v.lang || "").toLowerCase().startsWith("hi")));
+  add(ranked.find((v) => v.lang === "en-IN"));
+  ranked.forEach(add);
   return wanted.slice(0, 4);
 }
 
@@ -194,30 +211,46 @@ function voiceFor(language, explicitVoice) {
   return all.find((v) => v.name === settings.voice) || voices[0] || null;
 }
 
-/** Speaks text; resolves when finished or interrupted. */
+/** Speaks text sentence by sentence; resolves when finished or interrupted. */
 function speak(text, language, explicitVoice) {
   return new Promise((resolve) => {
     if (!("speechSynthesis" in window)) { resolve(); return; }
     speechSynthesis.cancel();
-    const utterance = new SpeechSynthesisUtterance(text);
-    utterance.voice = voiceFor(language, explicitVoice);
-    utterance.lang = language === "Hindi" ? "hi-IN" : "en-IN";
-    utterance.rate = settings.speed;
-    utterance.pitch = settings.tone === "Formal" ? 0.95
-      : settings.tone === "Empathetic" ? 1.05 : 1.1;
+    // Splitting into sentences lets the first words start almost
+    // immediately instead of waiting for one long utterance to synthesise.
+    const sentences = text.match(/[^.!?।]+[.!?।]*/g) || [text];
     currentUtteranceText = text;
+    lastSpokenText = text;
     speaking = true;
     if (callActive) setStatus("speaking", "Aria is speaking — talk over her to interrupt.");
-    utterance.onend = utterance.onerror = () => {
+    let remaining = sentences.length;
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
       speaking = false;
       currentUtteranceText = "";
+      lastSpokenEndedAt = Date.now();
       if (callActive) {
         setStatus("listening", "Listening… just speak.");
         armSilenceTimer();
       }
       resolve();
     };
-    speechSynthesis.speak(utterance);
+    sentences.forEach((sentence) => {
+      const utterance = new SpeechSynthesisUtterance(sentence.trim());
+      utterance.voice = voiceFor(language, explicitVoice);
+      utterance.lang = language === "Hindi" ? "hi-IN" : "en-IN";
+      utterance.rate = settings.speed;
+      utterance.pitch = settings.tone === "Formal" ? 0.95
+        : settings.tone === "Empathetic" ? 1.05 : 1.08;
+      utterance.onend = () => { if (--remaining <= 0) done(); };
+      utterance.onerror = () => { remaining = 0; done(); };
+      speechSynthesis.speak(utterance);
+    });
+    // Safety net: some browsers drop onend after cancel().
+    setTimeout(() => { if (!speechSynthesis.speaking && !speechSynthesis.pending) done(); },
+      Math.max(4000, text.length * 130 / settings.speed));
   });
 }
 
@@ -240,30 +273,43 @@ function startRecognition() {
   recognition = new Recognition();
   recognition.continuous = true;
   recognition.interimResults = true;
+  recognition.maxAlternatives = 1;
   recognition.lang = recognitionLanguage();
 
   recognition.onresult = (event) => {
+    recognitionRestartDelay = 250; // healthy again
     for (let i = event.resultIndex; i < event.results.length; i++) {
       const result = event.results[i];
       const transcript = result[0].transcript.trim();
       if (!transcript) continue;
       resetSilence();
+      // Echo suppression: for a moment after Aria finishes, the mic often
+      // delivers her own last sentence as a "final" result. Never answer it.
+      const justSpoke = Date.now() - lastSpokenEndedAt < 2500;
+      if ((speaking || justSpoke) && isEchoOf(transcript, speaking ? currentUtteranceText : lastSpokenText)) {
+        continue;
+      }
       if (speaking) {
-        // Barge-in: real speech stops Aria; her own echo and light
-        // background noise (short, low confidence) do not.
+        // Barge-in: real speech stops Aria; light background noise
+        // (short, low confidence) does not.
         const words = transcript.split(/\s+/).length;
-        if (words >= 3 && !isEcho(transcript)) {
+        if (words >= 3) {
           speechSynthesis.cancel();
           speaking = false;
+          lastSpokenEndedAt = Date.now();
         } else {
           continue;
         }
       }
-      if (result.isFinal) {
-        const confidence = result[0].confidence || 1;
-        if (confidence < 0.4 && transcript.split(/\s+/).length < 3) continue; // noise
-        sendMessage(transcript);
+      if (!result.isFinal) {
+        // Live caption so the user sees they are being heard, instantly.
+        $("live-caption").textContent = "“" + transcript + "”";
+        continue;
       }
+      $("live-caption").textContent = "";
+      const confidence = result[0].confidence || 1;
+      if (confidence < 0.4 && transcript.split(/\s+/).length < 3) continue; // noise
+      sendMessage(transcript);
     }
   };
   recognition.onerror = (event) => {
@@ -279,7 +325,13 @@ function startRecognition() {
   };
   recognition.onend = () => {
     if (recognitionWanted && callActive) {
-      try { recognition.start(); } catch { /* already running */ }
+      // Small backoff avoids Chrome's rapid-restart errors and dead gaps.
+      setTimeout(() => {
+        if (recognitionWanted && callActive) {
+          try { recognition.start(); } catch { /* already running */ }
+        }
+      }, recognitionRestartDelay);
+      recognitionRestartDelay = Math.min(1500, recognitionRestartDelay * 1.6);
     }
   };
   try { recognition.start(); } catch { /* already running */ }
@@ -299,10 +351,10 @@ function restartRecognition() {
 }
 
 /** True when the mic is mostly hearing Aria's own voice from the speaker. */
-function isEcho(heard) {
-  const norm = (t) => t.toLowerCase().replace(/[^a-z0-9\s]/g, "").split(/\s+/).filter(Boolean);
+function isEchoOf(heard, reference) {
+  const norm = (t) => (t || "").toLowerCase().replace(/[^a-z0-9\s]/g, "").split(/\s+/).filter(Boolean);
   const heardWords = norm(heard);
-  const spoken = new Set(norm(currentUtteranceText));
+  const spoken = new Set(norm(reference));
   if (!heardWords.length || !spoken.size) return false;
   const overlap = heardWords.filter((w) => spoken.has(w)).length;
   return overlap / heardWords.length > 0.6;
@@ -332,7 +384,7 @@ function armSilenceTimer() {
       await speak(bye, lastReplyLanguage);
       endCall();
     }
-  }, 15000);
+  }, 12000);
 }
 function resetSilence() {
   silenceCheckIns = 0;
@@ -353,6 +405,10 @@ async function startCall() {
     $("end-btn").disabled = false;
     $("handoff-card").hidden = true;
     $("tools-line").textContent = "";
+    $("transcript").innerHTML = "";
+    $("live-caption").textContent = "";
+    $("intent-badge").hidden = true;
+    $("latency-badge").hidden = true;
     addLine("Aria", data.reply);
     startRecognition();
     await speak(data.reply, data.language);
@@ -364,6 +420,18 @@ async function startCall() {
 
 async function sendMessage(text) {
   if (!text.trim()) return;
+  if (messageBusy) { messageQueue.push(text); return; }
+  messageBusy = true;
+  try {
+    await sendMessageNow(text);
+  } finally {
+    messageBusy = false;
+    const next = messageQueue.shift();
+    if (next) sendMessage(next);
+  }
+}
+
+async function sendMessageNow(text) {
   const sentAt = performance.now();
   addLine("Customer", text);
   resetSilence();
@@ -376,6 +444,12 @@ async function sendMessage(text) {
     const latencyMs = Math.round(performance.now() - sentAt);
     lastReplyLanguage = data.language;
     addLine("Aria", data.reply, latencyMs);
+    const intentBadge = $("intent-badge");
+    intentBadge.textContent = data.intent.replaceAll("_", " ") + " · " + data.language;
+    intentBadge.hidden = false;
+    const latencyBadge = $("latency-badge");
+    latencyBadge.textContent = "⚡ " + (latencyMs / 1000).toFixed(2) + "s response";
+    latencyBadge.hidden = false;
     if (data.tools_used && data.tools_used.length) {
       $("tools-line").textContent = "Tools used this turn: " + data.tools_used.join(", ");
     }
@@ -415,6 +489,10 @@ async function endCall() {
   refreshPanels();
 }
 
+$("chips").addEventListener("click", (e) => {
+  const text = e.target.dataset && e.target.dataset.text;
+  if (text) sendMessage(text);
+});
 $("start-btn").addEventListener("click", startCall);
 $("end-btn").addEventListener("click", endCall);
 $("type-form").addEventListener("submit", (e) => {
@@ -438,11 +516,17 @@ async function refreshPanels() {
       const row = document.createElement("tr");
       row.innerHTML = "";
       [order.order_id, order.customer, "…" + order.phone_last4,
-       order.item, order.status].forEach((value) => {
+       order.item].forEach((value) => {
         const cell = document.createElement("td");
         cell.textContent = value;
         row.appendChild(cell);
       });
+      const statusCell = document.createElement("td");
+      const chip = document.createElement("span");
+      chip.className = "status-chip";
+      chip.textContent = order.status;
+      statusCell.appendChild(chip);
+      row.appendChild(statusCell);
       tbody.appendChild(row);
     }
     $("stat-total").textContent = dashboard.total_calls;

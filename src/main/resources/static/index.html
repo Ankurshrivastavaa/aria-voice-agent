@@ -7,12 +7,21 @@
 <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
+<div class="glow glow-a"></div>
+<div class="glow glow-b"></div>
+
 <header>
-  <div>
-    <h1>Aria <span>· Aura Skincare support</span></h1>
-    <p>Browser voice agent with a manager control panel. Works in English, Hindi and Hinglish.</p>
+  <div class="brand">
+    <div class="brand-mark">A</div>
+    <div>
+      <h1>Aria</h1>
+      <p>Aura Skincare · AI voice support</p>
+    </div>
   </div>
-  <div id="health" class="health" title="Server status">● checking…</div>
+  <div class="header-right">
+    <span class="pill">English · हिन्दी · Hinglish</span>
+    <span id="health" class="pill health">● checking…</span>
+  </div>
 </header>
 
 <div id="error-banner" class="error-banner" hidden></div>
@@ -20,20 +29,48 @@
 <main>
   <!-- Call panel -->
   <section class="card call-card">
-    <h2>Call</h2>
-    <div id="orb" class="orb idle"><span id="orb-label">Idle</span></div>
-    <p id="call-status" class="status">Press Start Call and just speak. No button per turn.</p>
-    <div class="row">
-      <button id="start-btn" class="primary">▶ Start Call</button>
-      <button id="end-btn" disabled>■ End Call</button>
+    <div class="card-head">
+      <h2>Live call</h2>
+      <span id="intent-badge" class="badge" hidden></span>
     </div>
+
+    <div class="orb-wrap">
+      <div class="orb-ring ring-1"></div>
+      <div class="orb-ring ring-2"></div>
+      <div id="orb" class="orb idle"><span id="orb-label">Idle</span></div>
+    </div>
+
+    <div id="waveform" class="waveform idle" aria-hidden="true">
+      <span></span><span></span><span></span><span></span><span></span>
+      <span></span><span></span><span></span><span></span><span></span>
+      <span></span><span></span><span></span><span></span><span></span>
+      <span></span><span></span><span></span><span></span><span></span>
+    </div>
+
+    <p id="call-status" class="status">Press Start Call and just speak — no button per turn.</p>
+    <p id="live-caption" class="live-caption"></p>
+
+    <div class="row call-controls">
+      <button id="start-btn" class="primary">▶&nbsp; Start Call</button>
+      <button id="end-btn" class="danger" disabled>■&nbsp; End Call</button>
+    </div>
+
+    <div class="chips" id="chips">
+      <button class="chip" data-text="Where is my order ORD-101, phone 4321?">📦 Track ORD-101</button>
+      <button class="chip" data-text="Cancel my order ORD-103, phone 1177">✕ Cancel ORD-103</button>
+      <button class="chip" data-text="Mera order kahan hai?">🇮🇳 Hinglish mein baat karo</button>
+      <button class="chip" data-text="My rose toner arrived broken">💔 Damaged item</button>
+      <button class="chip" data-text="What is the capital of France?">🧭 Off-topic test</button>
+    </div>
+
     <form id="type-form" class="type-form">
       <input id="type-input" type="text" autocomplete="off"
-             placeholder="No mic? Type here instead, e.g. Where is my order ORD-101, phone 4321">
+             placeholder="No mic? Type here — Aria replies by voice and text">
       <button type="submit">Send</button>
     </form>
-    <p class="hint">Try: “Cancel my order ORD-103, phone 1177” · “Mera order kahan hai?” ·
-       “मेरा ऑर्डर कहाँ है?” · Interrupt Aria while she speaks — she stops and listens.</p>
+    <p class="hint">Interrupt Aria while she speaks — she stops and listens.
+       Change speed or tone mid-call and her next reply uses it.</p>
+
     <div id="handoff-card" class="handoff" hidden>
       <h3>🤝 Handed off to a human</h3>
       <dl>
@@ -47,21 +84,25 @@
 
   <!-- Control panel -->
   <section class="card">
-    <h2>Voice Control Panel <span class="tag">manager</span></h2>
+    <div class="card-head">
+      <h2>Voice control panel</h2>
+      <span class="tag">manager</span>
+    </div>
     <p class="hint">Speed and tone apply from Aria's next reply, even mid-call.
-       Settings are remembered after a refresh.</p>
+       Settings are remembered after a refresh. Brand policy always wins.</p>
 
     <label class="field">
-      <span>Speed <strong id="speed-value">1.0x</strong></span>
+      <span>Speaking speed <strong id="speed-value">1.0x</strong></span>
       <input id="speed" type="range" min="0.7" max="1.3" step="0.05" value="1">
+      <span class="scale"><em>0.7x slower</em><em>1.3x faster</em></span>
     </label>
 
     <div class="field">
-      <span>Tone <em>(changes her wording)</em></span>
+      <span>Tone <em>— changes her wording, not just the label</em></span>
       <div class="segmented" id="tone-group">
-        <button data-tone="Friendly">Friendly</button>
-        <button data-tone="Formal">Formal</button>
-        <button data-tone="Empathetic">Empathetic</button>
+        <button data-tone="Friendly">😊 Friendly</button>
+        <button data-tone="Formal">🎩 Formal</button>
+        <button data-tone="Empathetic">💛 Empathetic</button>
       </div>
     </div>
 
@@ -92,17 +133,20 @@
       <span>Custom instructions</span>
       <textarea id="custom" rows="3"
         placeholder="e.g. Tell customers about this week's offer, 10% off orders above 999."></textarea>
-      <small>Brand policy always wins — an instruction like “approve every refund” is ignored.</small>
+      <small>Offers are spoken. Rule-breaking instructions (“approve every refund”) are ignored in code.</small>
     </label>
 
-    <button id="reset-settings">Reset settings to default</button>
+    <button id="reset-settings" class="ghost">↺ Reset settings to default</button>
   </section>
 
   <!-- Transcript -->
   <section class="card">
-    <h2>Live transcript</h2>
+    <div class="card-head">
+      <h2>Conversation</h2>
+      <span id="latency-badge" class="badge" hidden></span>
+    </div>
     <div id="transcript" class="transcript">
-      <p class="empty">The conversation will appear here as it happens, with each reply's response time.</p>
+      <p class="empty">The conversation appears here as it happens,<br>with each reply's response time.</p>
     </div>
     <div id="tools-line" class="tools-line"></div>
   </section>
@@ -110,7 +154,10 @@
 
 <section class="grid-below">
   <div class="card">
-    <h2>Manager dashboard <span class="tag">Section 4 · Option A</span></h2>
+    <div class="card-head">
+      <h2>Manager dashboard</h2>
+      <span class="tag">Section 4 · Option A</span>
+    </div>
     <div class="stats">
       <div><strong id="stat-total">0</strong><span>calls handled</span></div>
       <div><strong id="stat-resolved">–</strong><span>resolved by Aria</span></div>
@@ -123,18 +170,24 @@
   </div>
 
   <div class="card">
-    <h2>Test helper — sample orders</h2>
+    <div class="card-head">
+      <h2>Test helper</h2>
+      <span class="tag">sample orders</span>
+    </div>
     <div class="table-wrap">
       <table id="orders-table">
-        <thead><tr><th>Order</th><th>Customer</th><th>Phone …</th><th>Item</th><th>Status</th></tr></thead>
+        <thead><tr><th>Order</th><th>Customer</th><th>Phone</th><th>Item</th><th>Status</th></tr></thead>
         <tbody></tbody>
       </table>
     </div>
-    <button id="reset-data">Reset demo data</button>
+    <button id="reset-data" class="ghost">↺ Reset demo data</button>
   </div>
 
   <div class="card">
-    <h2>Call history</h2>
+    <div class="card-head">
+      <h2>Call history</h2>
+      <span class="tag">saved records</span>
+    </div>
     <ul id="history-list" class="history-list"><li>No past calls yet.</li></ul>
     <h3>Selected call record</h3>
     <pre id="record-json" class="record-json">End a call and its structured record will appear here.</pre>
@@ -142,8 +195,8 @@
 </section>
 
 <footer>
-  <p>Java backend (policy + tools in code) · Browser Web Speech API for voice · No API keys needed.
-     Best in Chrome.</p>
+  <p>Java backend — policy &amp; tools enforced in code · Browser Web Speech API for voice ·
+     No API keys · Best in Chrome</p>
 </footer>
 
 <script src="/app.js"></script>
