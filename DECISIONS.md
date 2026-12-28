@@ -51,8 +51,10 @@ refusing the cancellation. I switched to word-boundary matching. Second, I
 mapped Hindi digit words to numbers, but "do" (two) and "teen" (three)
 collide with ordinary words, so "cancel kar do" was being rewritten before
 intent matching ever saw it. I removed those mappings and kept English digit
-words, which is how Chrome usually returns spoken digits anyway. Both are
-covered by tests now.
+words, which is how Chrome usually returns spoken digits anyway. Both are covered by tests now. A third bug the tests caught immediately:
+my order-ID regex matcher was advanced twice, so the ID was never captured
+and every lookup failed — 11 test failures, one line to fix. That is exactly
+why the rules live in testable Java instead of a prompt.
 
 ## What would break first with 50 calls at once
 

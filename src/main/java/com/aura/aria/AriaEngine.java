@@ -176,7 +176,10 @@ final class AriaEngine {
         String text = rawText == null ? "" : rawText.trim();
         addLine(session, "Customer", text, 0);
 
-        Language detected = detectLanguage(text);
+        // A language-neutral reply ("ORD-103, 1177") keeps the current
+        // language instead of flipping a Hindi/Hinglish call to English.
+        Language detected = isLanguageNeutral(text)
+                ? session.language : detectLanguage(text);
         session.language = forcedLanguage(settings, detected);
 
         List<String> toolsThisTurn = new ArrayList<>();
@@ -234,6 +237,13 @@ final class AriaEngine {
             }
         }
         return hits >= 1 ? Language.HINGLISH : Language.ENGLISH;
+    }
+
+    private boolean isLanguageNeutral(String text) {
+        String stripped = text.toLowerCase()
+                .replaceAll("\\b(ord|order|phone|number|id)\\b", " ")
+                .replaceAll("[0-9\\s,.-]", "");
+        return stripped.isBlank();
     }
 
     private Language forcedLanguage(Settings settings, Language detected) {
@@ -793,10 +803,12 @@ final class AriaEngine {
     private boolean absorbOrderDetails(Session s, String lower) {
         boolean found = false;
         Matcher m = ORDER_ID.matcher(lower);
-        if (!m.find()) {
+        boolean orderMatched = m.find();
+        if (!orderMatched) {
             m = ORDER_NUMBER.matcher(lower);
+            orderMatched = m.find();
         }
-        if (m.find()) {
+        if (orderMatched) {
             s.pendingOrderId = "ORD-" + m.group(1);
             found = true;
         } else if (s.pendingOrderId == null && !"NONE".equals(s.pendingAction)) {
