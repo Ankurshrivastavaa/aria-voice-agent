@@ -84,20 +84,6 @@ window.startVapiCall = async function startVapiCall() {
     if (!config.assistant_id) throw new Error("No assistant configured.");
     await Promise.race([
       vapi.start(config.assistant_id, {
-        assistantOverrides: {
-          firstMessage: config.first_message,
-          model: {
-            provider: "openai",
-            model: "gpt-4.1",
-            messages: [{ role: "system", content: config.system_prompt }]
-          },
-          voice: {
-            provider: "vapi",
-            version: 2,
-            voiceId: s.voice || "Elliot",
-            speed: Number(s.speed || 1.0)
-          }
-        },
         variableValues: {
           tone: s.tone || "Friendly",
           reply_length: s.reply_length || "Short",
