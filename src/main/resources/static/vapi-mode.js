@@ -1,5 +1,6 @@
 /* Aria — Vapi voice assistant. Tools run in the Java backend. */
-import Vapi from "https://cdn.jsdelivr.net/npm/@vapi-ai/web@3.1.1/+esm";
+import * as VapiModule from "https://cdn.jsdelivr.net/npm/@vapi-ai/web@3.1.1/+esm";
+const Vapi = (VapiModule.default && VapiModule.default.default) || VapiModule.default || VapiModule.Vapi || VapiModule;
 
 const $ = (id) => document.getElementById(id);
 
