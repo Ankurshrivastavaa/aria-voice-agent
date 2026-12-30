@@ -20,7 +20,8 @@ engine. Testing it on a real laptop showed the listening was the weak link:
 browser recognition struggles with Indian accents and Hinglish. So the
 final design records each utterance in the browser (voice-activity
 detection, echo cancellation), transcribes it with Whisper, and lets
-Llama 3.3 handle the conversation through tool calling — both via Groq's
+Llama handle the conversation through tool calling, streamed
+sentence-by-sentence so Aria starts speaking while the model generates — both via Groq's
 free tier, one key, kept only on the server. What I did *not* give the
 model is authority: it can only act through the same three Java tools,
 cancellation still needs an explicit customer yes handled in code, and

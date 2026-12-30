@@ -174,6 +174,21 @@ final class AriaEngine {
     }
 
     synchronized Reply handle(String callId, String rawText, Settings settings) {
+        return handleInternal(callId, rawText, settings, null);
+    }
+
+    /**
+     * Streaming variant: complete sentences are pushed to {@code sentenceSink}
+     * as the model generates them, so the browser can start speaking almost
+     * immediately instead of waiting for the full reply.
+     */
+    synchronized Reply handleStream(String callId, String rawText, Settings settings,
+                                    java.util.function.Consumer<String> sentenceSink) {
+        return handleInternal(callId, rawText, settings, sentenceSink);
+    }
+
+    private Reply handleInternal(String callId, String rawText, Settings settings,
+                                 java.util.function.Consumer<String> sentenceSink) {
         long started = System.nanoTime();
         Session session = sessions.get(callId);
         if (session == null) {
@@ -193,16 +208,22 @@ final class AriaEngine {
         Outcome outcome;
         if (ai.enabled()) {
             try {
-                outcome = respondWithAi(session, text, toolsThisTurn);
+                outcome = respondWithAi(session, text, toolsThisTurn, sentenceSink);
             } catch (Exception e) {
                 // Real model unreachable (quota, network): fall back to the
                 // deterministic engine rather than dropping the call.
                 session.events.add("AI model unavailable (" + e.getMessage()
                         + "); used built-in engine for one turn.");
                 outcome = respond(session, text, toolsThisTurn);
+                if (sentenceSink != null) {
+                    sentenceSink.accept(outcome.text);
+                }
             }
         } else {
             outcome = respond(session, text, toolsThisTurn);
+            if (sentenceSink != null) {
+                sentenceSink.accept(outcome.text);
+            }
         }
 
         long latencyMs = Math.max(1, (System.nanoTime() - started) / 1_000_000);
@@ -965,7 +986,9 @@ final class AriaEngine {
      * an explicit yes handled here, and policy in the system prompt is
      * backed by those same tool refusals.
      */
-    private Outcome respondWithAi(Session s, String text, List<String> tools) throws Exception {
+    private Outcome respondWithAi(Session s, String text, List<String> tools,
+                                  java.util.function.Consumer<String> sentenceSink)
+            throws Exception {
         String lower = normalizeSpokenDigits(text.toLowerCase());
         captureName(s, text);
         inferIntent(s, lower);
@@ -980,12 +1003,18 @@ final class AriaEngine {
                     "कोई बात नहीं, मैंने कुछ भी रद्द नहीं किया है। क्या मैं किसी और चीज़ में मदद कर सकती हूँ?",
                     "Koi baat nahi, maine kuch bhi cancel nahi kiya hai. Kya main kisi aur cheez mein help kar sakti hoon?");
             rememberAiTurn(s, text, reply);
+            if (sentenceSink != null) {
+                sentenceSink.accept(reply);
+            }
             return Outcome.of(reply);
         }
         if (s.awaitingCancelConfirm && isYes(lower)) {
             s.awaitingCancelConfirm = false;
             Outcome done = doCancel(s, tools);
             rememberAiTurn(s, text, done.text);
+            if (sentenceSink != null) {
+                sentenceSink.accept(done.text);
+            }
             return done;
         }
 
@@ -1001,8 +1030,11 @@ final class AriaEngine {
         }
         s.aiMessages.add("{\"role\":\"user\",\"content\":" + Json.quote(text) + "}");
 
+        SentenceEmitter emitter = new SentenceEmitter(sentenceSink);
         for (int step = 0; step < 4; step++) {
-            AiClient.ChatResult result = ai.chat(s.aiMessages);
+            AiClient.ChatResult result = sentenceSink == null
+                    ? ai.chat(s.aiMessages)
+                    : ai.chatStream(s.aiMessages, emitter::accept);
             s.aiMessages.add(result.rawAssistantJson());
             if (result.toolCalls().isEmpty()) {
                 String reply = result.content() == null ? "" : result.content().trim();
@@ -1013,6 +1045,7 @@ final class AriaEngine {
                             "माफ़ कीजिए, क्या आप फिर से कह सकते हैं?",
                             "Sorry, kya aap phir se keh sakte hain?");
                 }
+                emitter.flush();
                 // Speak in the language Aria actually replied in.
                 if ("Auto-detect".equals(s.settings.language())) {
                     s.language = detectLanguage(reply);
@@ -1026,7 +1059,11 @@ final class AriaEngine {
                     Map<String, Object> args = Json.parseObject(call.argumentsJson());
                     String reason = Json.str(args, "reason", "Customer needs a human.");
                     s.intent = "DAMAGED_ITEM".equals(s.intent) ? s.intent : "TRANSFER_TO_HUMAN";
-                    return transfer(s, new ArrayList<>(), reason);
+                    Outcome handedOff = transfer(s, new ArrayList<>(), reason);
+                    if (sentenceSink != null) {
+                        sentenceSink.accept(handedOff.text);
+                    }
+                    return handedOff;
                 }
                 String toolResult = executeAiTool(s, call);
                 s.aiMessages.add("{\"role\":\"tool\",\"tool_call_id\":"
@@ -1034,10 +1071,64 @@ final class AriaEngine {
                         + Json.quote(toolResult) + "}");
             }
         }
-        return Outcome.of(say(s,
+        String stuck = say(s,
                 "I'm having trouble with that. Shall I connect you to a human colleague?",
                 "मुझे इसमें कठिनाई हो रही है। क्या मैं आपको किसी सहयोगी से जोड़ दूँ?",
-                "Mujhe ismein dikkat ho rahi hai. Kya main aapko ek human colleague se connect kar doon?"));
+                "Mujhe ismein dikkat ho rahi hai. Kya main aapko ek human colleague se connect kar doon?");
+        if (sentenceSink != null) {
+            sentenceSink.accept(stuck);
+        }
+        return Outcome.of(stuck);
+    }
+
+    /** Buffers streamed tokens and emits complete sentences for TTS. */
+    private static final class SentenceEmitter {
+        private final java.util.function.Consumer<String> sink;
+        private final StringBuilder buffer = new StringBuilder();
+
+        SentenceEmitter(java.util.function.Consumer<String> sink) {
+            this.sink = sink;
+        }
+
+        void accept(String token) {
+            if (sink == null) {
+                return;
+            }
+            buffer.append(token);
+            int boundary;
+            while ((boundary = sentenceBoundary(buffer)) >= 0) {
+                String sentence = buffer.substring(0, boundary + 1).trim()
+                        .replace("[END_CALL]", "").trim();
+                buffer.delete(0, boundary + 1);
+                if (!sentence.isBlank()) {
+                    sink.accept(sentence);
+                }
+            }
+        }
+
+        void flush() {
+            if (sink == null) {
+                return;
+            }
+            String rest = buffer.toString().trim().replace("[END_CALL]", "").trim();
+            buffer.setLength(0);
+            if (!rest.isBlank()) {
+                sink.accept(rest);
+            }
+        }
+
+        private int sentenceBoundary(CharSequence text) {
+            for (int i = 0; i < text.length(); i++) {
+                char c = text.charAt(i);
+                if ((c == '.' || c == '!' || c == '?' || c == '।')
+                        && i + 1 < text.length()
+                        && Character.isWhitespace(text.charAt(i + 1))
+                        && i >= 12) {
+                    return i;
+                }
+            }
+            return -1;
+        }
     }
 
     private void rememberAiTurn(Session s, String userText, String reply) {

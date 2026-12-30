@@ -131,6 +131,35 @@ public final class Main {
                             + ",\"server_latency_ms\":" + elapsedMs(started)
                             + "}");
                 }
+
+                case "/api/call/message-stream" -> {
+                    // Server-sent events: "sentence" events as Aria's reply is
+                    // generated (browser starts speaking immediately), then a
+                    // "final" event with the complete reply metadata.
+                    AriaEngine.Settings settings = AriaEngine.Settings.from(json);
+                    exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
+                    exchange.getResponseHeaders().set("Cache-Control", "no-cache");
+                    exchange.sendResponseHeaders(200, 0);
+                    try {
+                        AriaEngine.Reply reply = engine.handleStream(
+                                Json.str(json, "call_id", ""),
+                                Json.str(json, "text", ""),
+                                settings,
+                                sentence -> {
+                                    try {
+                                        writeEvent(exchange, "sentence",
+                                                "{\"text\":" + Json.quote(sentence) + "}");
+                                    } catch (IOException ignored) {
+                                        // Browser went away; final event will fail too.
+                                    }
+                                });
+                        writeEvent(exchange, "final", replyJson(reply, started));
+                    } catch (Exception e) {
+                        writeEvent(exchange, "error",
+                                "{\"error\":" + Json.quote(String.valueOf(e.getMessage())) + "}");
+                    }
+                    exchange.close();
+                }
                 case "/api/call/end" -> sendJson(exchange, 200,
                         engine.endCall(Json.str(json, "call_id", "")));
                 case "/api/orders" -> {
@@ -160,6 +189,37 @@ public final class Main {
             sendJson(exchange, 500,
                     "{\"error\":" + Json.quote("Server error: " + e.getMessage()) + "}");
         }
+    }
+
+
+    private void writeEvent(HttpExchange exchange, String event, String data)
+            throws IOException {
+        byte[] bytes = ("event: " + event + "\ndata: " + data + "\n\n")
+                .getBytes(StandardCharsets.UTF_8);
+        exchange.getResponseBody().write(bytes);
+        exchange.getResponseBody().flush();
+    }
+
+    private String replyJson(AriaEngine.Reply reply, long started) {
+        StringBuilder tools = new StringBuilder();
+        for (String tool : reply.toolsThisTurn()) {
+            if (tools.length() > 0) {
+                tools.append(",");
+            }
+            tools.append(Json.quote(tool));
+        }
+        return "{"
+                + "\"reply\":" + Json.quote(reply.text())
+                + ",\"language\":" + Json.quote(reply.language().label)
+                + ",\"intent\":" + Json.quote(reply.intent())
+                + ",\"tools_used\":[" + tools + "]"
+                + ",\"handoff\":" + (reply.handoff() == null
+                        ? "null" : reply.handoff().toJson())
+                + ",\"end_call\":" + reply.endCall()
+                + ",\"verified_order\":" + (reply.verifiedOrderJson() == null
+                        ? "null" : reply.verifiedOrderJson())
+                + ",\"server_latency_ms\":" + elapsedMs(started)
+                + "}";
     }
 
     private long elapsedMs(long startedNanos) {

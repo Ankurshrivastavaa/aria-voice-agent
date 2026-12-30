@@ -217,6 +217,19 @@ public final class AriaEngineTest {
             }
 
             @Override
+            ChatResult chatStream(java.util.List<String> messages,
+                                  java.util.function.Consumer<String> onToken) {
+                ChatResult result = chat(messages);
+                if (result.content() != null && !result.content().isBlank()) {
+                    // Emit in small chunks like a real token stream.
+                    for (String chunk : result.content().split("(?<= )")) {
+                        onToken.accept(chunk);
+                    }
+                }
+                return result;
+            }
+
+            @Override
             ChatResult chat(java.util.List<String> messages) {
                 int call = chatCalls.incrementAndGet();
                 return switch (call) {
@@ -244,8 +257,13 @@ public final class AriaEngineTest {
         AriaEngine engine = new AriaEngine(orders, ai);
         AriaEngine.Session session = engine.startCall(settings("Friendly", ""));
         engine.greeting(session);
-        AriaEngine.Reply reply = engine.handle(session.id,
-                "Cancel my order ORD-103, phone 1177", settings("Friendly", ""));
+        java.util.List<String> streamed = new java.util.ArrayList<>();
+        AriaEngine.Reply reply = engine.handleStream(session.id,
+                "Cancel my order ORD-103, phone 1177", settings("Friendly", ""),
+                streamed::add);
+        check("Reply streamed as sentences for instant TTS",
+                !streamed.isEmpty()
+                        && String.join(" ", streamed).contains("Shall I cancel"));
         check("AI called both tools", reply.toolsThisTurn().contains("get_order_details")
                 && reply.toolsThisTurn().contains("cancel_order"));
         check("AI asked for confirmation before cancelling",

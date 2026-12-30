@@ -24,8 +24,9 @@ On Windows, double-click `run.bat` instead.
 
 With a free Groq API key, listening switches to **Whisper**
 (`whisper-large-v3-turbo` — far better with Indian accents and Hinglish
-than browser recognition) and Aria's brain becomes **Llama 3.3 70B** with
-tool calling. Policy and cancellation rules are still enforced in Java
+than browser recognition) and Aria's brain becomes **Llama 3.1 8B Instant** (fast)
+with tool calling, replies streamed sentence-by-sentence so Aria starts
+speaking while the model is still generating. Policy and cancellation rules are still enforced in Java
 code, so the model cannot break them.
 
 1. Get a free key at https://console.groq.com → API Keys.

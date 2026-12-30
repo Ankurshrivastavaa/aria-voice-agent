@@ -14,14 +14,16 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.UUID;
+import java.util.function.Consumer;
 
 /**
  * Real AI models, via Groq's OpenAI-compatible API (free tier):
  *
  *   Listening  -> Whisper (whisper-large-v3-turbo). Far better than browser
  *                 speech recognition for Indian accents, Hindi and Hinglish.
- *   Brain      -> Llama 3.3 70B with tool calling. Understands free-form
+ *   Brain      -> Llama (8B Instant by default for speed; set GROQ_CHAT_MODEL=llama-3.3-70b-versatile for maximum accuracy) with tool calling. Understands free-form
  *                 phrasing in all three languages.
  *
  * The key lives only in the server environment (GROQ_API_KEY) or a local
@@ -79,7 +81,7 @@ class AiClient { // non-final so tests can fake the model
         return new AiClient(
                 env.getOrDefault("GROQ_API_KEY", ""),
                 env.getOrDefault("GROQ_BASE_URL", "https://api.groq.com/openai/v1"),
-                env.getOrDefault("GROQ_CHAT_MODEL", "llama-3.3-70b-versatile"),
+                env.getOrDefault("GROQ_CHAT_MODEL", "llama-3.1-8b-instant"),
                 env.getOrDefault("GROQ_STT_MODEL", "whisper-large-v3-turbo"));
     }
 
@@ -173,8 +175,8 @@ class AiClient { // non-final so tests can fake the model
     ChatResult chat(List<String> messageJsonList) throws IOException, InterruptedException {
         String body = "{"
                 + "\"model\":" + Json.quote(chatModel)
-                + ",\"temperature\":0.4"
-                + ",\"max_tokens\":320"
+                + ",\"temperature\":0.3"
+                + ",\"max_tokens\":200"
                 + ",\"messages\":[" + String.join(",", messageJsonList) + "]"
                 + ",\"tools\":" + TOOLS_JSON
                 + ",\"tool_choice\":\"auto\""
@@ -214,6 +216,101 @@ class AiClient { // non-final so tests can fake the model
             }
         }
         return new ChatResult(content, toolCalls, Json.stringify(messageMap));
+    }
+
+
+    /**
+     * Streaming chat: tokens arrive as the model generates them, so Aria
+     * can start speaking the first sentence while the rest is still being
+     * written — the core trick behind Vapi-style response speed.
+     * Tool-call deltas are assembled and returned like {@link #chat}.
+     */
+    ChatResult chatStream(List<String> messageJsonList, Consumer<String> onToken)
+            throws IOException, InterruptedException {
+        String body = "{"
+                + "\"model\":" + Json.quote(chatModel)
+                + ",\"temperature\":0.3"
+                + ",\"max_tokens\":200"
+                + ",\"stream\":true"
+                + ",\"messages\":[" + String.join(",", messageJsonList) + "]"
+                + ",\"tools\":" + TOOLS_JSON
+                + ",\"tool_choice\":\"auto\""
+                + "}";
+        HttpRequest request = HttpRequest.newBuilder()
+                .uri(URI.create(baseUrl + "/chat/completions"))
+                .timeout(Duration.ofSeconds(30))
+                .header("Authorization", "Bearer " + apiKey)
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8))
+                .build();
+        HttpResponse<java.util.stream.Stream<String>> response =
+                http.send(request, HttpResponse.BodyHandlers.ofLines());
+        if (response.statusCode() != 200) {
+            String error = response.body().reduce("", (a, b) -> a + b);
+            throw new IOException("Chat API " + response.statusCode() + ": " + snippet(error));
+        }
+        StringBuilder content = new StringBuilder();
+        Map<Integer, String[]> toolParts = new TreeMap<>(); // index -> [id, name, args]
+        try (java.util.stream.Stream<String> lines = response.body()) {
+            for (String line : (Iterable<String>) lines::iterator) {
+                if (!line.startsWith("data:")) {
+                    continue;
+                }
+                String data = line.substring(5).trim();
+                if (data.equals("[DONE]")) {
+                    break;
+                }
+                Map<String, Object> parsed = Json.parseObject(data);
+                if (!(parsed.get("choices") instanceof List<?> choices) || choices.isEmpty()
+                        || !(choices.get(0) instanceof Map<?, ?> choice)
+                        || !(choice.get("delta") instanceof Map<?, ?> delta)) {
+                    continue;
+                }
+                if (delta.get("content") instanceof String token && !token.isEmpty()) {
+                    content.append(token);
+                    onToken.accept(token);
+                }
+                if (delta.get("tool_calls") instanceof List<?> calls) {
+                    for (Object call : calls) {
+                        if (!(call instanceof Map<?, ?> callMap)) {
+                            continue;
+                        }
+                        int index = callMap.get("index") instanceof Number n
+                                ? n.intValue() : toolParts.size();
+                        String[] parts = toolParts.computeIfAbsent(index,
+                                k -> new String[]{"", "", ""});
+                        if (callMap.get("id") instanceof String id && !id.isBlank()) {
+                            parts[0] = id;
+                        }
+                        if (callMap.get("function") instanceof Map<?, ?> fn) {
+                            if (fn.get("name") instanceof String name && !name.isBlank()) {
+                                parts[1] = name;
+                            }
+                            if (fn.get("arguments") instanceof String args) {
+                                parts[2] += args;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        List<ToolCall> toolCalls = new ArrayList<>();
+        StringBuilder rawTools = new StringBuilder();
+        for (String[] parts : toolParts.values()) {
+            toolCalls.add(new ToolCall(parts[0], parts[1], parts[2]));
+            if (rawTools.length() > 0) {
+                rawTools.append(",");
+            }
+            rawTools.append("{\"id\":").append(Json.quote(parts[0]))
+                    .append(",\"type\":\"function\",\"function\":{\"name\":")
+                    .append(Json.quote(parts[1])).append(",\"arguments\":")
+                    .append(Json.quote(parts[2])).append("}}");
+        }
+        String rawAssistant = "{\"role\":\"assistant\",\"content\":"
+                + (content.length() == 0 ? "null" : Json.quote(content.toString()))
+                + (toolCalls.isEmpty() ? "" : ",\"tool_calls\":[" + rawTools + "]")
+                + "}";
+        return new ChatResult(content.toString(), toolCalls, rawAssistant);
     }
 
     private String snippet(String body) {

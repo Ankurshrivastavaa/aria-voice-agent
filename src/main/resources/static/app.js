@@ -33,6 +33,22 @@ let messageBusy = false;       // queue user turns while Aria is thinking
 const messageQueue = [];
 let recognitionRestartDelay = 250;
 let aiMode = false; // true when the server has a Groq key (Whisper + Llama)
+let speakChain = Promise.resolve();
+let speakGeneration = 0; // bumped on barge-in to drop queued sentences
+
+function enqueueSpeak(text) {
+  const generation = speakGeneration;
+  const language = /[\u0900-\u097F]/.test(text) ? "Hindi" : lastReplyLanguage;
+  speakChain = speakChain.then(() =>
+    generation === speakGeneration ? speak(text, language) : null);
+  return speakChain;
+}
+function interruptSpeech() {
+  speakGeneration++;
+  if ("speechSynthesis" in window) speechSynthesis.cancel();
+  speaking = false;
+  lastSpokenEndedAt = Date.now();
+}
 
 function loadSettings() {
   try {
@@ -295,9 +311,7 @@ function startRecognition() {
         // (short, low confidence) does not.
         const words = transcript.split(/\s+/).length;
         if (words >= 3) {
-          speechSynthesis.cancel();
-          speaking = false;
-          lastSpokenEndedAt = Date.now();
+          interruptSpeech();
         } else {
           continue;
         }
@@ -396,19 +410,24 @@ function resetSilence() {
 /* ------------------------------------------------- AI listening (Whisper) */
 /*
  * When the server has a Groq key, listening switches from browser speech
- * recognition to: microphone -> voice-activity detection -> record one
- * utterance -> Whisper transcription on the server. This is the single
- * biggest quality jump for Indian accents and Hinglish.
- * Echo cancellation + a higher barge-in threshold stop Aria hearing
- * herself through the speaker.
+ * recognition to: microphone -> voice-activity detection -> Whisper.
+ *
+ * Speed/accuracy details, borrowed from streaming voice platforms:
+ * - The recorder runs continuously with a pre-roll buffer, so the first
+ *   syllable is never clipped while detection catches up.
+ * - Endpointing after ~600ms of silence (not a full second).
+ * - 32kbps Opus: small uploads, Whisper loses nothing that matters.
+ * - Echo cancellation + a higher barge-in threshold stop Aria hearing
+ *   herself through the speaker.
  */
 let micStream = null;
 let audioCtx = null;
 let analyser = null;
 let vadInterval = null;
 let mediaRecorder = null;
-let audioChunks = [];
-let recording = false;
+let audioChunks = [];        // {blob, at} ring buffer while recorder runs
+let utteranceStartIndex = null;
+let recording = false;       // an utterance is in progress
 let discardRecording = false;
 let noiseFloor = 0.012;
 let loudTicks = 0;
@@ -431,6 +450,7 @@ async function startVad() {
   analyser = audioCtx.createAnalyser();
   analyser.fftSize = 2048;
   source.connect(analyser);
+  startRecorder();
   const samples = new Float32Array(analyser.fftSize);
   vadInterval = setInterval(() => {
     if (!callActive || !analyser) return;
@@ -438,9 +458,11 @@ async function startVad() {
     let sum = 0;
     for (const v of samples) sum += v * v;
     const rms = Math.sqrt(sum / samples.length);
-    const threshold = Math.max(0.022, noiseFloor * 3.2);
+    const threshold = Math.max(0.02, noiseFloor * 3.2);
     if (!recording && !speaking) {
       noiseFloor = Math.min(0.05, noiseFloor * 0.96 + rms * 0.04);
+      // Keep only a short pre-roll while nobody is talking.
+      if (audioChunks.length > 3) audioChunks.splice(0, audioChunks.length - 3);
     }
     if (rms > threshold) {
       loudTicks++;
@@ -450,12 +472,8 @@ async function startVad() {
           loudTicks = 0; // probably Aria's own echo, not the customer
           return;
         }
-        if (speaking) { // barge-in
-          speechSynthesis.cancel();
-          speaking = false;
-          lastSpokenEndedAt = Date.now();
-        }
-        startRecording();
+        if (speaking) interruptSpeech(); // barge-in
+        beginUtterance();
       }
     } else {
       loudTicks = 0;
@@ -463,70 +481,79 @@ async function startVad() {
     if (recording) {
       const quietFor = Date.now() - lastVoiceAt;
       const length = Date.now() - recordingStartedAt;
-      if ((quietFor > 950 && length > 450) || length > 20000) {
-        stopRecording();
+      if ((quietFor > 600 && length > 350) || length > 20000) {
+        finishUtterance();
       }
     }
-  }, 50);
+  }, 30);
 }
 
-function startRecording() {
-  if (!micStream || recording) return;
-  audioChunks = [];
-  discardRecording = false;
+function startRecorder() {
   const mime = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg"]
     .find((m) => window.MediaRecorder && MediaRecorder.isTypeSupported(m));
-  mediaRecorder = new MediaRecorder(micStream, mime ? { mimeType: mime } : undefined);
-  mediaRecorder.ondataavailable = (e) => { if (e.data.size) audioChunks.push(e.data); };
-  mediaRecorder.onstop = async () => {
-    recording = false;
-    if (discardRecording || !callActive) return;
-    const blob = new Blob(audioChunks, { type: mediaRecorder.mimeType || "audio/webm" });
-    if (blob.size < 2500) return; // a cough, not a sentence
-    $("live-caption").textContent = "Transcribing with Whisper…";
-    setStatus("thinking", "Aria is listening back…");
-    try {
-      const response = await fetch("/api/transcribe", {
-        method: "POST",
-        headers: { "Content-Type": blob.type },
-        body: blob
-      });
-      const data = await response.json();
-      $("live-caption").textContent = "";
-      if (!response.ok) throw new Error(data.error || response.status);
-      if (data.text && data.text.trim()) {
-        resetSilence();
-        sendMessage(data.text.trim());
-      } else if (callActive) {
-        setStatus("listening", "Listening… just speak.");
-      }
-    } catch (error) {
-      $("live-caption").textContent = "";
-      showError("Transcription failed: " + error.message);
-      if (callActive) setStatus("listening", "Listening… just speak.");
-    }
+  mediaRecorder = new MediaRecorder(micStream, {
+    ...(mime ? { mimeType: mime } : {}),
+    audioBitsPerSecond: 32000
+  });
+  audioChunks = [];
+  mediaRecorder.ondataavailable = (e) => {
+    if (e.data.size) audioChunks.push({ blob: e.data, at: Date.now() });
   };
+  mediaRecorder.start(200);
+}
+
+function beginUtterance() {
   recording = true;
   recordingStartedAt = Date.now();
   lastVoiceAt = Date.now();
+  // Pre-roll: include the chunk from just before detection fired.
+  utteranceStartIndex = Math.max(0, audioChunks.length - 1);
   resetSilence();
   setStatus("listening", "Listening… just speak.");
   $("live-caption").textContent = "🎙 Listening…";
-  mediaRecorder.start(250);
 }
 
-function stopRecording() {
-  if (mediaRecorder && mediaRecorder.state !== "inactive") {
-    try { mediaRecorder.stop(); } catch { /* already stopped */ }
+async function finishUtterance() {
+  recording = false;
+  const chunks = audioChunks.slice(utteranceStartIndex ?? 0).map((c) => c.blob);
+  utteranceStartIndex = null;
+  audioChunks = [];
+  if (discardRecording || !callActive) return;
+  const blob = new Blob(chunks, { type: mediaRecorder.mimeType || "audio/webm" });
+  if (blob.size < 2200) { $("live-caption").textContent = ""; return; }
+  $("live-caption").textContent = "Transcribing with Whisper…";
+  setStatus("thinking", "Aria is listening back…");
+  try {
+    const response = await fetch("/api/transcribe", {
+      method: "POST",
+      headers: { "Content-Type": blob.type },
+      body: blob
+    });
+    const data = await response.json();
+    $("live-caption").textContent = "";
+    if (!response.ok) throw new Error(data.error || response.status);
+    if (data.text && data.text.trim()) {
+      resetSilence();
+      sendMessage(data.text.trim());
+    } else if (callActive) {
+      setStatus("listening", "Listening… just speak.");
+    }
+  } catch (error) {
+    $("live-caption").textContent = "";
+    showError("Transcription failed: " + error.message);
+    if (callActive) setStatus("listening", "Listening… just speak.");
   }
 }
 
 function stopVad() {
   discardRecording = true;
-  stopRecording();
   recording = false;
   clearInterval(vadInterval);
   vadInterval = null;
+  if (mediaRecorder && mediaRecorder.state !== "inactive") {
+    try { mediaRecorder.stop(); } catch { /* already stopped */ }
+  }
+  mediaRecorder = null;
   if (micStream) micStream.getTracks().forEach((t) => t.stop());
   micStream = null;
   if (audioCtx) audioCtx.close().catch(() => {});
@@ -581,35 +608,92 @@ async function sendMessageNow(text) {
   try {
     if (!callActive) await startCall();
     setStatus("thinking", "Aria is thinking…");
+    if (aiMode) {
+      await sendMessageStreaming(text, sentAt);
+      return;
+    }
     const data = await api("/api/call/message", {
       call_id: callId, text, settings // settings ride along: mid-call changes apply now
     });
-    const latencyMs = Math.round(performance.now() - sentAt);
-    lastReplyLanguage = data.language;
-    addLine("Aria", data.reply, latencyMs);
-    const intentBadge = $("intent-badge");
-    intentBadge.textContent = data.intent.replaceAll("_", " ") + " · " + data.language;
-    intentBadge.hidden = false;
-    const latencyBadge = $("latency-badge");
-    latencyBadge.textContent = "⚡ " + (latencyMs / 1000).toFixed(2) + "s response";
-    latencyBadge.hidden = false;
-    if (data.tools_used && data.tools_used.length) {
-      $("tools-line").textContent = "Tools used this turn: " + data.tools_used.join(", ");
-    }
-    if (data.handoff) {
-      $("handoff-customer").textContent = data.handoff.customer;
-      $("handoff-order").textContent = data.handoff.order_id;
-      $("handoff-reason").textContent = data.handoff.reason;
-      $("handoff-summary").textContent = data.handoff.summary;
-      $("handoff-card").hidden = false;
-    }
+    applyReply(data, Math.round(performance.now() - sentAt));
     await speak(data.reply, data.language);
-    if (data.end_call && callActive) await endCall();
-    else if (settings.language === "Auto-detect") restartRecognition();
+    await afterReply(data);
   } catch (error) {
     showError("Something went wrong mid-call. " + error.message);
     setStatus("idle", "Call interrupted — press Start Call to retry.");
   }
+}
+
+/*
+ * Streaming turn: sentences arrive as the model generates them and are
+ * spoken immediately, so Aria's voice starts ~1s after you stop talking
+ * instead of after the whole reply is ready.
+ */
+async function sendMessageStreaming(text, sentAt) {
+  const response = await fetch("/api/call/message-stream", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ call_id: callId, text, settings })
+  });
+  if (!response.ok || !response.body) throw new Error("stream failed: " + response.status);
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let firstSentenceAt = null;
+  let finalData = null;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let split;
+    while ((split = buffer.indexOf("\n\n")) >= 0) {
+      const block = buffer.slice(0, split);
+      buffer = buffer.slice(split + 2);
+      const event = (block.match(/^event: (.+)$/m) || [])[1];
+      const dataLine = (block.match(/^data: (.+)$/m) || [])[1];
+      if (!dataLine) continue;
+      const data = JSON.parse(dataLine);
+      if (event === "sentence") {
+        if (firstSentenceAt === null) firstSentenceAt = performance.now();
+        enqueueSpeak(data.text);
+      } else if (event === "final") {
+        finalData = data;
+      } else if (event === "error") {
+        throw new Error(data.error || "stream error");
+      }
+    }
+  }
+  if (!finalData) throw new Error("stream ended without a reply");
+  const latencyMs = Math.round((firstSentenceAt || performance.now()) - sentAt);
+  applyReply(finalData, latencyMs);
+  await speakChain; // wait until the last queued sentence finishes
+  await afterReply(finalData);
+}
+
+function applyReply(data, latencyMs) {
+  lastReplyLanguage = data.language;
+  addLine("Aria", data.reply, latencyMs);
+  const intentBadge = $("intent-badge");
+  intentBadge.textContent = data.intent.replaceAll("_", " ") + " · " + data.language;
+  intentBadge.hidden = false;
+  const latencyBadge = $("latency-badge");
+  latencyBadge.textContent = "⚡ " + (latencyMs / 1000).toFixed(2) + "s to first words";
+  latencyBadge.hidden = false;
+  if (data.tools_used && data.tools_used.length) {
+    $("tools-line").textContent = "Tools used this turn: " + data.tools_used.join(", ");
+  }
+  if (data.handoff) {
+    $("handoff-customer").textContent = data.handoff.customer;
+    $("handoff-order").textContent = data.handoff.order_id;
+    $("handoff-reason").textContent = data.handoff.reason;
+    $("handoff-summary").textContent = data.handoff.summary;
+    $("handoff-card").hidden = false;
+  }
+}
+
+async function afterReply(data) {
+  if (data.end_call && callActive) await endCall();
+  else if (!aiMode && settings.language === "Auto-detect") restartRecognition();
 }
 
 async function endCall() {
