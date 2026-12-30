@@ -9,6 +9,7 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -1214,10 +1215,17 @@ final class AriaEngine {
      * LLM + neural voice, like the reference video), but every tool call
      * still lands here, so verification and cancellation rules stay in Java.
      */
+    private final Map<String, Session> externalSessions = new HashMap<>();
+
     synchronized String vapiTool(String callId, String name, String argumentsJson) {
-        Session session = sessions.get(callId);
+        String key = callId == null || callId.isBlank() ? "vapi-default" : callId;
+        Session session = externalSessions.get(key);
+        if (session == null) {
+            session = sessions.get(key);
+        }
         if (session == null) {
             session = startCall(Settings.from(Map.of()));
+            externalSessions.put(key, session);
         }
         session.toolsUsed.add(name);
         return executeAiTool(session,
