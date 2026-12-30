@@ -185,6 +185,13 @@ public final class Main {
                     // Java even though voice runs on Vapi's pipeline.
                     String callId = queryParam(exchange.getRequestURI().getRawQuery(), "call_id");
                     Map<String, Object> message = Json.obj(json, "message");
+                    if (callId == null || callId.isBlank()) {
+                        Map<String, Object> call = Json.obj(message, "call");
+                        Object id = call.get("id");
+                        if (id != null) {
+                            callId = String.valueOf(id);
+                        }
+                    }
                     StringBuilder results = new StringBuilder();
                     if (message.get("toolCallList") instanceof List<?> toolCalls) {
                         for (Object item : toolCalls) {
