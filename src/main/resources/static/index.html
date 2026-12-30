@@ -20,7 +20,7 @@
   </div>
   <div class="header-right">
     <span class="pill">English · हिन्दी · Hinglish</span>
-    <span id="health" class="pill health">● Vapi assistant</span>
+    <span id="health" class="pill health">● checking…</span>
   </div>
 </header>
 
@@ -30,40 +30,144 @@
   <section class="card call-card">
     <div class="card-head">
       <h2>Live call</h2>
+      <span id="intent-badge" class="badge" hidden></span>
     </div>
-
     <div class="orb-wrap">
       <div class="orb-ring ring-1"></div>
       <div class="orb-ring ring-2"></div>
       <div id="orb" class="orb idle"><span id="orb-label">Idle</span></div>
     </div>
-
     <div id="waveform" class="waveform idle" aria-hidden="true">
       <span></span><span></span><span></span><span></span><span></span>
       <span></span><span></span><span></span><span></span><span></span>
       <span></span><span></span><span></span><span></span><span></span>
       <span></span><span></span><span></span><span></span><span></span>
     </div>
-
     <p id="call-status" class="status">Press Start Call and just speak — no button per turn.</p>
-
+    <p id="live-caption" class="live-caption"></p>
     <div class="row call-controls">
       <button id="start-btn" class="primary">▶&nbsp; Start Call</button>
       <button id="end-btn" class="danger" disabled>■&nbsp; End Call</button>
     </div>
-
-    <p class="hint">Powered by the Aria Vapi assistant. Interrupt Aria while
-       speaking — Aria stops and listens.</p>
-    <p id="tools-line" class="hint"></p>
+    <p class="hint">Interrupt Aria while speaking — Aria stops and listens.
+       Settings are saved and apply from the next call.</p>
+    <div id="handoff-card" class="handoff" hidden>
+      <h3>🤝 Handed off to a human</h3>
+      <dl>
+        <dt>Customer</dt><dd id="handoff-customer"></dd>
+        <dt>Order</dt><dd id="handoff-order"></dd>
+        <dt>Reason</dt><dd id="handoff-reason"></dd>
+        <dt>Summary</dt><dd id="handoff-summary"></dd>
+      </dl>
+    </div>
   </section>
 
   <section class="card">
     <div class="card-head">
-      <h2>Transcript</h2>
+      <h2>Voice control panel</h2>
+      <span class="tag">manager</span>
     </div>
-    <div id="transcript" class="transcript"></div>
+    <p class="hint">Settings apply from the next call and are saved on this device.
+       Brand policy always wins.</p>
+    <label class="field">
+      <span>Speaking speed <strong id="speed-value">1.0x</strong></span>
+      <input id="speed" type="range" min="0.7" max="1.3" step="0.05" value="1">
+      <span class="scale"><em>0.7x slower</em><em>1.3x faster</em></span>
+    </label>
+    <div class="field">
+      <span>Tone <em>— changes the wording, not just the label</em></span>
+      <div class="segmented" id="tone-group">
+        <button data-tone="Friendly">😊 Friendly</button>
+        <button data-tone="Formal">🎩 Formal</button>
+        <button data-tone="Empathetic">💛 Empathetic</button>
+      </div>
+    </div>
+    <div class="field">
+      <span>Voice</span>
+      <div id="voice-list" class="voice-list">Loading voices…</div>
+    </div>
+    <label class="field">
+      <span>Language</span>
+      <select id="language">
+        <option>Auto-detect</option>
+        <option>English</option>
+        <option>Hindi</option>
+        <option>Hinglish</option>
+      </select>
+    </label>
+    <div class="field">
+      <span>Reply length</span>
+      <div class="segmented" id="length-group">
+        <button data-length="Short">Short</button>
+        <button data-length="Detailed">Detailed</button>
+      </div>
+    </div>
+    <label class="field">
+      <span>Custom instructions</span>
+      <textarea id="custom" rows="3" placeholder="e.g. Tell customers about this week's offer, 10% off orders above 999."></textarea>
+      <small>Offers are spoken. Rule-breaking instructions are ignored in code.</small>
+    </label>
+    <button id="reset-settings" class="ghost">↺ Reset settings to default</button>
+  </section>
+
+  <section class="card">
+    <div class="card-head">
+      <h2>Conversation</h2>
+      <span id="latency-badge" class="badge" hidden></span>
+    </div>
+    <div id="transcript" class="transcript">
+      <p class="empty">The conversation appears here as it happens.</p>
+    </div>
+    <div id="tools-line" class="tools-line"></div>
   </section>
 </main>
+
+<section class="grid-below">
+  <div class="card">
+    <div class="card-head">
+      <h2>Manager dashboard</h2>
+      <span class="tag">Section 4 · Option A</span>
+    </div>
+    <div class="stats">
+      <div><strong id="stat-total">0</strong><span>calls handled</span></div>
+      <div><strong id="stat-resolved">–</strong><span>resolved by Aria</span></div>
+      <div><strong id="stat-handoff">0</strong><span>handed to human</span></div>
+    </div>
+    <h3>Top reasons for calling</h3>
+    <ul id="stat-intents" class="plain-list"><li>No calls yet.</li></ul>
+    <h3>Needs follow-up</h3>
+    <ul id="stat-followups" class="plain-list"><li>None.</li></ul>
+  </div>
+
+  <div class="card">
+    <div class="card-head">
+      <h2>Test helper</h2>
+      <span class="tag">sample orders</span>
+    </div>
+    <div class="table-wrap">
+      <table id="orders-table">
+        <thead><tr><th>Order</th><th>Customer</th><th>Phone</th><th>Item</th><th>Status</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+    <button id="reset-data" class="ghost">↺ Reset demo data</button>
+  </div>
+
+  <div class="card">
+    <div class="card-head">
+      <h2>Call history</h2>
+      <span class="tag">saved records</span>
+    </div>
+    <ul id="history-list" class="history-list"><li>No past calls yet.</li></ul>
+    <h3>Selected call record</h3>
+    <pre id="record-json" class="record-json">End a call and its structured record will appear here.</pre>
+  </div>
+</section>
+
+<footer>
+  <p>Java backend — policy &amp; tools enforced in code · Streaming Vapi voice ·
+     Best in Chrome with microphone allowed</p>
+</footer>
 
 <script src="/app.js"></script>
 <script type="module" src="/vapi-mode.js"></script>
