@@ -85,7 +85,10 @@ class AiClient { // non-final so tests can fake the model
                 for (String line : content.split("\\R")) {
                     String trimmed = line.trim();
                     int eq = trimmed.indexOf('=');
-                    if (eq > 0 && !trimmed.startsWith("#")) {
+                    if (eq < 0 && trimmed.startsWith("gsk_")) {
+                        // Tolerate a bare key with no GROQ_API_KEY= prefix.
+                        env.putIfAbsent("GROQ_API_KEY", trimmed);
+                    } else if (eq > 0 && !trimmed.startsWith("#")) {
                         env.putIfAbsent(trimmed.substring(0, eq).trim(),
                                 trimmed.substring(eq + 1).trim());
                     }
