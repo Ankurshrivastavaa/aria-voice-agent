@@ -170,6 +170,10 @@ public final class Main {
                     AriaEngine.Settings settings = AriaEngine.Settings.from(json);
                     sendJson(exchange, 200, "{"
                             + "\"public_key\":" + Json.quote(AiClient.envValue("VAPI_PUBLIC_KEY"))
+                            + ",\"assistant_id\":" + Json.quote(
+                                    AiClient.envValue("VAPI_ASSISTANT_ID").isBlank()
+                                            ? "41f633f3-9564-4609-8e7f-512add7932b5"
+                                            : AiClient.envValue("VAPI_ASSISTANT_ID"))
                             + ",\"system_prompt\":" + Json.quote(engine.vapiSystemPrompt(settings))
                             + ",\"first_message\":\"Hi, I'm Aria from Aura Skincare. "
                             + "How can I help you today?\""

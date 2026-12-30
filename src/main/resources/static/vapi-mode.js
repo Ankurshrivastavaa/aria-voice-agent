@@ -145,6 +145,20 @@ async function startVapiCall() {
   });
 
   const language = (window.settings || {}).language;
+  if (config.assistant_id) {
+    // Use the pre-created Vapi assistant (test call card) when configured.
+    // Its tools must point at this app's /api/vapi/tools webhook.
+    await vapi.start(config.assistant_id, {
+      variableValues: {
+        tone: (window.settings || {}).tone || "Friendly",
+        reply_length: (window.settings || {}).reply_length || "Short",
+        language_mode: language || "Auto-detect",
+        custom_instructions:
+          (window.settings || {}).custom_instructions || "No current promotion."
+      }
+    });
+    return;
+  }
   await vapi.start({
     name: "Aria — Aura Skincare",
     firstMessage: config.first_message,

@@ -757,14 +757,14 @@ $("chips").addEventListener("click", (e) => {
   const text = e.target.dataset && e.target.dataset.text;
   if (text) sendMessage(text);
 });
-$("start-btn").addEventListener("click", startCall);
+$("start-btn").addEventListener("click", () => {
+  // Vapi assistant only — no Groq/browser voice mode.
+  if (window.startVapiCall) window.startVapiCall();
+  else showError("Voice module still loading — try again in a second.");
+});
 $("end-btn").addEventListener("click", () => {
   if (window.vapiIsActive && window.vapiIsActive()) window.stopVapiCall();
   else endCall();
-});
-$("vapi-btn").addEventListener("click", () => {
-  if (window.startVapiCall) window.startVapiCall();
-  else showError("Vapi module still loading — try again in a second.");
 });
 // Helpers shared with vapi-mode.js
 window.showError = showError;
@@ -832,9 +832,7 @@ async function refreshPanels() {
       list.appendChild(item);
     });
     const health = $("health");
-    health.textContent = aiMode
-      ? "● AI mode · Whisper + Llama"
-      : "● browser voice · add GROQ_API_KEY for AI";
+    health.textContent = "● Vapi assistant";
     health.className = "health ok";
     health.title = aiMode
       ? "Listening: " + config.stt_model + " · Brain: " + config.chat_model

@@ -52,11 +52,10 @@
 
     <div class="row call-controls">
       <button id="start-btn" class="primary">▶&nbsp; Start Call</button>
-      <button id="vapi-btn" class="primary" title="Streaming voice via Vapi (needs VAPI_PUBLIC_KEY)">⚡&nbsp; Vapi Call</button>
       <button id="end-btn" class="danger" disabled>■&nbsp; End Call</button>
     </div>
 
-    <div class="chips" id="chips">
+    <div class="chips" id="chips" hidden>
       <button class="chip" data-text="Where is my order ORD-101, phone 4321?">📦 Track ORD-101</button>
       <button class="chip" data-text="Cancel my order ORD-103, phone 1177">✕ Cancel ORD-103</button>
       <button class="chip" data-text="Mera order kahan hai?">🇮🇳 Hinglish mein baat karo</button>
@@ -64,13 +63,13 @@
       <button class="chip" data-text="What is the capital of France?">🧭 Off-topic test</button>
     </div>
 
-    <form id="type-form" class="type-form">
+    <form id="type-form" class="type-form" hidden>
       <input id="type-input" type="text" autocomplete="off"
              placeholder="No mic? Type here — Aria replies by voice and text">
       <button type="submit">Send</button>
     </form>
-    <p class="hint">Interrupt Aria while she speaks — she stops and listens.
-       Change speed or tone mid-call and her next reply uses it.</p>
+    <p class="hint">Powered by the Aria Vapi assistant. Interrupt her while
+       she speaks — she stops and listens.</p>
 
     <div id="handoff-card" class="handoff" hidden>
       <h3>🤝 Handed off to a human</h3>
