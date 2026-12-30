@@ -174,6 +174,99 @@ Demo data resets on restart or via **↺ Reset demo data**.
 
 ---
 
+## 🔍 Code explained in detail
+
+~3,700 lines total. Backend has **zero dependencies** — only the JDK.
+Every rule that matters lives in testable Java, never only in a prompt.
+
+### ☕ Backend — `src/main/java/com/aura/aria/`
+
+#### `Main.java` (346 lines) — HTTP server & routing
+Starts the JDK's built-in `HttpServer` (no Spring, no framework), serves
+the static frontend, and routes every API call:
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /api/health` | Render health check |
+| `GET /api/config` | Tells the page if Vapi is configured |
+| `POST /api/vapi/assistant` | Returns public key, assistant ID, settings-built prompt |
+| `POST /api/vapi/tools` | **Tool webhook** — Vapi calls this; Java executes the tool |
+| `POST /api/vapi/line` | Records each transcript line into the call record |
+| `POST /api/call/start` · `/end` | Opens/closes a call session, saves the record |
+| `GET /api/orders` · `POST /api/orders/reset` | Test-helper table + demo reset |
+| `GET /api/calls` · `GET /api/dashboard` | Saved history + manager dashboard data |
+
+#### `AriaEngine.java` (1,457 lines) — the brain
+- **Language detection** — English / Hindi (Devanagari) / Hinglish (Roman),
+  with a strict rule: never Urdu, Punjabi or any other language.
+- **Intent handling** — order status, cancel, return, damaged, human, off-topic.
+- **Policy answers** — shipping, returns, COD, discounts, medical-advice refusal,
+  all from Section 5 of the brief; outside policy → no guessing + human offer.
+- **Tool execution** — `get_order_details`, `cancel_order`,
+  `transfer_to_human`, shared by every voice path. Cancellation is a
+  two-step gate: first call returns `CONFIRMATION_REQUIRED`, only a clear
+  customer "yes" lets the second call execute.
+- **Call records** — transcript with timestamps, intent, verified flag,
+  resolution, sentiment, tools used, voice settings, summary; persisted
+  to `data/calls.jsonl` so history survives refresh.
+- **Dashboard aggregation** — total calls, resolved %, handoffs,
+  top intents, follow-ups.
+
+#### `OrderStore.java` (171 lines) — rules enforced here
+The six mock orders (ORD-101…106) plus the two rules that must never break:
+`getOrderDetails` returns **nothing** unless order ID + phone digits match,
+and `cancelOrder` itself **refuses** any order not in Processing.
+Even a fooled model physically cannot leak or cancel wrongly.
+
+#### `AiClient.java` (351 lines) — optional model client
+Groq Whisper + Llama client for the fallback pipeline, plus hardened
+`.env` loading (UTF-16/BOM tolerant — a real bug caught on Windows).
+
+#### `Json.java` (266 lines) — dependency-free JSON
+Parser + serializer written from scratch so the backend needs no libraries.
+
+### 🌐 Frontend — `src/main/resources/static/`
+
+#### `index.html` (191 lines) — one page, four jobs
+Call card (orb, waveform, status, Start/End, handoff card), voice control
+panel, live transcript, manager dashboard, sample-orders test helper and
+saved call history — no login, no separate pages.
+
+#### `app.js` (226 lines) — control panel & panels
+Settings persisted in `localStorage`; speed slider 0.7–1.3x; three tones
+(tone changes apply **mid-call**); four voices with ▶ Preview; language,
+reply length, custom instructions; reset-to-default. Also renders orders,
+dashboard, history, the handoff card and the **response-time badge**.
+
+#### `vapi-mode.js` (123 lines) — voice integration
+Loads the Vapi Web SDK, starts the saved assistant with manager settings
+as variables, streams final transcripts to the UI and backend, shows
+tools used, refreshes panels after tool calls, ends the call cleanly,
+and surfaces clear errors (mic blocked, timeout) instead of hanging.
+Includes the module-unwrap fix for the CDN bundle's default export.
+
+#### `styles.css` (305 lines) — dark premium UI
+Glass cards, animated orb/waveform states (Listening/Thinking/Speaking),
+status chips, responsive layout for phone and desktop.
+
+### 🧪 Tests — `AriaEngineTest.java` (290 lines, 34 tests)
+Language detection, verification gate, cancellation + refusals, returns
+policy, damaged handoff, off-topic redirect, custom-instruction override
+attempts, tone wording, tool refusals, streamed replies. Run:
+`./run-tests.sh` (Windows: `run-tests.bat`).
+
+### 🔄 One call, end to end
+
+1. Manager sets tone/speed/custom instructions → saved in browser.
+2. **Start Call** → settings sent as variables to the Vapi assistant.
+3. Customer speaks → streaming STT → LLM decides → neural voice replies.
+4. Order question → assistant calls the **Java tool webhook** →
+   verification/cancel rules run in `OrderStore` → result spoken back.
+5. Every line is recorded; **End Call** saves the structured record.
+6. Dashboard + history update instantly; cancelled orders show Cancelled.
+
+---
+
 <div align="center">
 
 **Aria** · Aura Skincare voice support · English · हिन्दी · Hinglish
