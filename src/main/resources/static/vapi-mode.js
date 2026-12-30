@@ -7,6 +7,7 @@ const $ = (id) => document.getElementById(id);
 let vapi = null;
 let vapiCallId = null;
 let vapiActive = false;
+let vapiConnecting = false;
 
 async function postJson(path, body) {
   const res = await fetch(path, {
@@ -19,7 +20,9 @@ async function postJson(path, body) {
 }
 
 window.startVapiCall = async function startVapiCall() {
-  if (vapiActive) return;
+  if (vapiActive || vapiConnecting) return;
+  vapiConnecting = true;
+  document.getElementById("end-btn").disabled = false;
   try {
     window.setStatus("thinking", "Connecting to Aria…");
     const config = await postJson("/api/vapi/assistant", window.settings || {});
@@ -33,12 +36,13 @@ window.startVapiCall = async function startVapiCall() {
 
     vapi.on("call-start", () => {
       vapiActive = true;
+      vapiConnecting = false;
       $("start-btn").disabled = true;
       $("end-btn").disabled = false;
       window.setStatus("listening", "Connected — just speak.");
     });
     vapi.on("speech-start", () =>
-      window.setStatus("speaking", "Aria is speaking — talk over her to interrupt."));
+      window.setStatus("speaking", "Aria is speaking — talk over Aria to interrupt."));
     vapi.on("speech-end", () =>
       window.setStatus("listening", "Listening… just speak."));
     vapi.on("message", (message) => {
@@ -57,6 +61,7 @@ window.startVapiCall = async function startVapiCall() {
     });
     vapi.on("call-end", async () => {
       vapiActive = false;
+      vapiConnecting = false;
       $("start-btn").disabled = false;
       $("end-btn").disabled = true;
       window.setStatus("idle", "Call ended. Press Start Call to talk again.");
@@ -71,6 +76,7 @@ window.startVapiCall = async function startVapiCall() {
       window.showError("Vapi call error: " +
         (error && error.message ? error.message : JSON.stringify(error)));
       vapiActive = false;
+      vapiConnecting = false;
       $("start-btn").disabled = false;
       $("end-btn").disabled = true;
       window.setStatus("idle", "Call failed — press Start Call to retry.");
@@ -84,12 +90,12 @@ window.startVapiCall = async function startVapiCall() {
     ]);
   } catch (error) {
     console.error(error);
+    vapiConnecting = false;
+    document.getElementById("end-btn").disabled = true;
     window.showError("Could not start the call: " + error.message);
     window.setStatus("idle", "Press Start Call and just speak — no button per turn.");
   }
 };
 
-window.stopVapiCall = function stopVapiCall() {
-  if (vapi && vapiActive) vapi.stop();
-};
+window.stopVapiCall = function stopVapiCall() { if (vapi) vapi.stop(); };
 window.vapiIsActive = () => vapiActive;
