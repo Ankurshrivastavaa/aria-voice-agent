@@ -66,7 +66,23 @@ class AiClient { // non-final so tests can fake the model
         try {
             Path dotenv = Path.of(".env");
             if (Files.exists(dotenv)) {
-                for (String line : Files.readAllLines(dotenv, StandardCharsets.UTF_8)) {
+                // PowerShell's Set-Content writes UTF-16 by default; accept
+                // UTF-16 (either BOM), UTF-8 BOM, and plain UTF-8.
+                byte[] raw = Files.readAllBytes(dotenv);
+                java.nio.charset.Charset charset = StandardCharsets.UTF_8;
+                int offset = 0;
+                if (raw.length >= 2 && (raw[0] & 0xFF) == 0xFF && (raw[1] & 0xFF) == 0xFE) {
+                    charset = StandardCharsets.UTF_16LE;
+                    offset = 2;
+                } else if (raw.length >= 2 && (raw[0] & 0xFF) == 0xFE && (raw[1] & 0xFF) == 0xFF) {
+                    charset = StandardCharsets.UTF_16BE;
+                    offset = 2;
+                } else if (raw.length >= 3 && (raw[0] & 0xFF) == 0xEF
+                        && (raw[1] & 0xFF) == 0xBB && (raw[2] & 0xFF) == 0xBF) {
+                    offset = 3;
+                }
+                String content = new String(raw, offset, raw.length - offset, charset);
+                for (String line : content.split("\\R")) {
                     String trimmed = line.trim();
                     int eq = trimmed.indexOf('=');
                     if (eq > 0 && !trimmed.startsWith("#")) {
