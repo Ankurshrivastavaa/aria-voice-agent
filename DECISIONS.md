@@ -1,6 +1,15 @@
-# Decisions
+<div align="center">
 
-## Who uses this
+# 🧭 Decisions
+
+**Why Aria is built the way she is — choices, rejected alternatives,**
+**one AI mistake I caught, and what breaks first at scale.**
+
+</div>
+
+---
+
+## 👥 Who uses this
 
 Two people. The customer, who wants a correct answer about their order
 quickly, in the language they are comfortable with — English, Hindi or
@@ -8,7 +17,7 @@ Hinglish. And the support manager, who decides how Aria should sound and
 checks what happened on each call. I built for both: a call screen for the
 customer, with call records and a manager dashboard behind it.
 
-## Three choices I made, and what I rejected
+## ⚖️ Three choices I made, and what I rejected
 
 **1. A streaming voice pipeline (Vapi), but behind a Java tool layer.**
 My first version used browser speech recognition and a deterministic Java
@@ -33,14 +42,14 @@ cancel a shipped order or leak another customer's details. I rejected
 checking status only in the dialogue flow, because one missed branch there
 would break a brand policy.
 
-**3. One button, nothing else.**
-The page is deliberately just Start/End Call, status and a live transcript.
-Every extra panel I tried distracted from the thing being evaluated — the
-conversation itself — and each one was another surface that could break
-live. The manager-facing data (call records, resolution rate, follow-ups)
-still exists behind the API; it just does not compete with the call.
+**3. One call screen, manager tools below it.**
+The page leads with Start/End Call, status and a live transcript, because
+the conversation is the thing being evaluated. Below it sit the voice
+control panel, manager dashboard, sample orders and saved call history —
+the manager's tools, visible without competing with the call. I rejected
+separate pages or logins: one link, click Start, talk; scroll for the rest.
 
-## One thing the AI got wrong, and how I caught it
+## 🐛 One thing the AI got wrong, and how I caught it
 
 Two bugs, both caught by thinking about real speech. First, my yes/no
 detection used substring matching, so "no" also matched "now", "know" and
@@ -54,7 +63,7 @@ my order-ID regex matcher was advanced twice, so the ID was never captured
 and every lookup failed — 11 test failures, one line to fix. That is exactly
 why the rules live in testable Java instead of a prompt.
 
-## What would break first with 50 calls at once
+## 📈 What would break first with 50 calls at once
 
 Not the Java engine — a turn is a few string checks, so 50 concurrent calls
 are trivial for it. The first real problems would be around it: call history
@@ -69,3 +78,12 @@ calls burn voice-pipeline minutes fast, so I would add per-call budgets,
 queueing for non-urgent calls, and a cheaper fallback path for simple
 order-status questions — still behind the same Java tool layer, so policy
 cannot be talked around.
+
+
+---
+
+<div align="center">
+
+*Back to the [README](README.md) · Try the [live app](https://aria-voice-agent-n7qo.onrender.com)*
+
+</div>
