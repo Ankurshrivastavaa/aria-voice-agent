@@ -248,6 +248,7 @@ function speak(text, language, explicitVoice) {
       speaking = false;
       currentUtteranceText = "";
       lastSpokenEndedAt = Date.now();
+      flushRecorderAfterSpeech(); // drop Aria's own echo from the buffer
       if (callActive) {
         setStatus("listening", "Listening… just speak.");
         armSilenceTimer();
@@ -477,11 +478,15 @@ async function startVad() {
       loudTicks++;
       lastVoiceAt = Date.now();
       if (!recording && loudTicks >= 2) {
-        if (speaking && rms < threshold * 2.4) {
-          loudTicks = 0; // probably Aria's own echo, not the customer
+        if (speaking) {
+          // Barge-in must be much louder than Aria and sustained ~180ms;
+          // anything less is her own voice coming back through the mic.
+          if (rms < threshold * 3.5 || loudTicks < 6) return;
+          interruptSpeech();
+        } else if (Date.now() - lastSpokenEndedAt < 450) {
+          loudTicks = 0; // echo tail right after she finishes
           return;
         }
-        if (speaking) interruptSpeech(); // barge-in
         beginUtterance();
       }
     } else {
@@ -563,6 +568,17 @@ async function finishUtterance() {
     showError("Transcription failed: " + error.message);
     if (callActive) setStatus("listening", "Listening… just speak.");
   }
+}
+
+/* After Aria speaks, her voice is sitting in the recorder buffer. Throw
+ * that audio away and start a clean recording so Whisper never hears her. */
+function flushRecorderAfterSpeech() {
+  if (!aiMode || !callActive || recording || restartingRecorder) return;
+  restartingRecorder = true;
+  stopRecorderAndCollect().then(() => {
+    restartingRecorder = false;
+    if (callActive && !discardRecording) startRecorder();
+  });
 }
 
 function stopVad() {
