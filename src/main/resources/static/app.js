@@ -758,7 +758,20 @@ $("chips").addEventListener("click", (e) => {
   if (text) sendMessage(text);
 });
 $("start-btn").addEventListener("click", startCall);
-$("end-btn").addEventListener("click", endCall);
+$("end-btn").addEventListener("click", () => {
+  if (window.vapiIsActive && window.vapiIsActive()) window.stopVapiCall();
+  else endCall();
+});
+$("vapi-btn").addEventListener("click", () => {
+  if (window.startVapiCall) window.startVapiCall();
+  else showError("Vapi module still loading — try again in a second.");
+});
+// Helpers shared with vapi-mode.js
+window.showError = showError;
+window.setStatus = setStatus;
+window.addLine = addLine;
+window.refreshPanels = refreshPanels;
+Object.defineProperty(window, "settings", { get: () => settings });
 $("type-form").addEventListener("submit", (e) => {
   e.preventDefault();
   const input = $("type-input");

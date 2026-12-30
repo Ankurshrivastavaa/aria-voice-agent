@@ -59,7 +59,12 @@ class AiClient { // non-final so tests can fake the model
         this.sttModel = sttModel;
     }
 
-    static AiClient fromEnvironment() {
+    /** Environment variable or .env value (used for VAPI_PUBLIC_KEY etc.). */
+    static String envValue(String name) {
+        return loadEnv().getOrDefault(name, "");
+    }
+
+    private static Map<String, String> loadEnv() {
         Map<String, String> env = new HashMap<>(System.getenv());
         // A local .env file (gitignored) is the easiest setup on Windows:
         //   GROQ_API_KEY=gsk_...
@@ -97,6 +102,11 @@ class AiClient { // non-final so tests can fake the model
         } catch (IOException ignored) {
             // Environment variables still work.
         }
+        return env;
+    }
+
+    static AiClient fromEnvironment() {
+        Map<String, String> env = loadEnv();
         return new AiClient(
                 env.getOrDefault("GROQ_API_KEY", ""),
                 env.getOrDefault("GROQ_BASE_URL", "https://api.groq.com/openai/v1"),

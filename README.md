@@ -150,3 +150,20 @@ src/main/resources/static/
 src/test/java/com/aura/aria/
   AriaEngineTest.java   dependency-free tests (./run-tests.sh)
 ```
+
+## Vapi mode (optional, streaming voice)
+
+The **⚡ Vapi Call** button runs the call on Vapi's streaming pipeline
+(Deepgram transcription + LLM + neural voice over WebRTC) — the same
+architecture as popular voice-agent demos, with sub-second responses.
+Tool calls still post back to this server's `/api/vapi/tools` webhook, so
+order verification and the Processing-only cancellation rule remain
+enforced in Java.
+
+Setup: create a free Vapi account, add a **Public** API key with
+**Transient Assistant** enabled, put `VAPI_PUBLIC_KEY=...` in `.env`
+(local) or your host's environment variables (deployed), and restart.
+Tools need the app at a public URL (e.g. the Render deployment) so
+Vapi's cloud can reach the webhook; on localhost the conversation works
+but order tools cannot. Without a Vapi key, the built-in Whisper + Llama
+mode is used and nothing breaks.

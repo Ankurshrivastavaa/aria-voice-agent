@@ -1176,6 +1176,14 @@ final class AriaEngine {
                             + "\",\"instruction\":\"Explain orders can be cancelled only "
                             + "while Processing. If shipped, they may refuse it at the door.\"}";
                 }
+                if (s.awaitingCancelConfirm && orderId.equals(s.verifiedOrderId)) {
+                    // Second call after the customer said yes (Vapi mode,
+                    // where Java does not see the yes itself): execute.
+                    List<String> tools = new ArrayList<>();
+                    Outcome done = doCancel(s, tools);
+                    return "{\"ok\":true,\"cancelled\":true,\"message\":"
+                            + Json.quote(done.text) + "}";
+                }
                 // Code-level confirmation gate: the model must ask, the
                 // customer must say yes, then doCancel runs in Java.
                 s.awaitingCancelConfirm = true;
@@ -1186,9 +1194,51 @@ final class AriaEngine {
                         + ",\"instruction\":\"Repeat the order ID, item and value, "
                         + "and ask the customer to confirm cancellation with a clear yes.\"}";
             }
+            case "transfer_to_human" -> {
+                String reason = Json.str(args, "reason", "Customer needs a human");
+                Outcome handedOff = transfer(s, new ArrayList<>(), reason);
+                return "{\"ok\":true,\"handed_off\":true,\"handoff\":"
+                        + s.handoff.toJson()
+                        + ",\"instruction\":\"Tell the customer a human colleague "
+                        + "is taking over with their details, then end the call "
+                        + "politely.\" ,\"message\":" + Json.quote(handedOff.text) + "}";
+            }
             default -> {
                 return "{\"ok\":false,\"error\":\"UNKNOWN_TOOL\"}";
             }
+        }
+    }
+
+    /**
+     * Vapi mode: the model runs on Vapi's streaming pipeline (Deepgram +
+     * LLM + neural voice, like the reference video), but every tool call
+     * still lands here, so verification and cancellation rules stay in Java.
+     */
+    synchronized String vapiTool(String callId, String name, String argumentsJson) {
+        Session session = sessions.get(callId);
+        if (session == null) {
+            session = startCall(Settings.from(Map.of()));
+        }
+        session.toolsUsed.add(name);
+        return executeAiTool(session,
+                new AiClient.ToolCall("vapi", name, argumentsJson));
+    }
+
+    synchronized String vapiSystemPrompt(Settings settings) {
+        Session probe = new Session("VAPI", settings);
+        probe.language = forcedLanguage(settings, Language.ENGLISH);
+        Object content = Json.parseObject(systemMessage(probe)).get("content");
+        return content
+                + "\nYou are on a live voice call. Keep replies to 1-2 short "
+                + "sentences. When a tool returns CONFIRMATION_REQUIRED, ask "
+                + "the customer to confirm, and only after a clear yes call "
+                + "cancel_order again with the same arguments.";
+    }
+
+    synchronized void recordExternalLine(String callId, String speaker, String text) {
+        Session session = sessions.get(callId);
+        if (session != null && text != null && !text.isBlank()) {
+            addLine(session, speaker, text, 0);
         }
     }
 

@@ -9,6 +9,7 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Executors;
 
@@ -79,6 +80,7 @@ public final class Main {
                         + "\"ai_enabled\":" + ai.enabled()
                         + ",\"stt_model\":" + Json.quote(ai.enabled() ? ai.sttModel() : "browser")
                         + ",\"chat_model\":" + Json.quote(ai.enabled() ? ai.chatModel() : "built-in")
+                        + ",\"vapi_enabled\":" + !AiClient.envValue("VAPI_PUBLIC_KEY").isBlank()
                         + "}");
                 case "/api/transcribe" -> {
                     if (!ai.enabled()) {
@@ -160,6 +162,57 @@ public final class Main {
                     }
                     exchange.close();
                 }
+
+                case "/api/vapi/assistant" -> {
+                    // Everything the browser needs to start a Vapi web call:
+                    // public key (safe in browser), system prompt built from
+                    // the manager's current settings, and the greeting.
+                    AriaEngine.Settings settings = AriaEngine.Settings.from(json);
+                    sendJson(exchange, 200, "{"
+                            + "\"public_key\":" + Json.quote(AiClient.envValue("VAPI_PUBLIC_KEY"))
+                            + ",\"system_prompt\":" + Json.quote(engine.vapiSystemPrompt(settings))
+                            + ",\"first_message\":\"Hi, I'm Aria from Aura Skincare. "
+                            + "How can I help you today?\""
+                            + "}");
+                }
+                case "/api/vapi/tools" -> {
+                    // Vapi server webhook: tool-calls land here so order
+                    // verification and cancellation rules stay enforced in
+                    // Java even though voice runs on Vapi's pipeline.
+                    String callId = queryParam(exchange.getRequestURI().getRawQuery(), "call_id");
+                    Map<String, Object> message = Json.obj(json, "message");
+                    StringBuilder results = new StringBuilder();
+                    if (message.get("toolCallList") instanceof List<?> toolCalls) {
+                        for (Object item : toolCalls) {
+                            if (!(item instanceof Map<?, ?> toolCall)) {
+                                continue;
+                            }
+                            String toolCallId = String.valueOf(toolCall.get("id"));
+                            String name = "";
+                            String arguments = "{}";
+                            if (toolCall.get("function") instanceof Map<?, ?> fn) {
+                                name = String.valueOf(fn.get("name"));
+                                Object args = fn.get("arguments");
+                                arguments = args instanceof String text
+                                        ? text : Json.stringify(args);
+                            }
+                            String result = engine.vapiTool(callId, name, arguments);
+                            if (results.length() > 0) {
+                                results.append(",");
+                            }
+                            results.append("{\"toolCallId\":").append(Json.quote(toolCallId))
+                                    .append(",\"result\":").append(Json.quote(result))
+                                    .append("}");
+                        }
+                    }
+                    sendJson(exchange, 200, "{\"results\":[" + results + "]}");
+                }
+                case "/api/vapi/line" -> {
+                    engine.recordExternalLine(Json.str(json, "call_id", ""),
+                            Json.str(json, "speaker", "Customer"),
+                            Json.str(json, "text", ""));
+                    sendJson(exchange, 200, "{\"ok\":true}");
+                }
                 case "/api/call/end" -> sendJson(exchange, 200,
                         engine.endCall(Json.str(json, "call_id", "")));
                 case "/api/orders" -> {
@@ -191,6 +244,20 @@ public final class Main {
         }
     }
 
+
+    private String queryParam(String query, String name) {
+        if (query == null) {
+            return "";
+        }
+        for (String pair : query.split("&")) {
+            int eq = pair.indexOf('=');
+            if (eq > 0 && pair.substring(0, eq).equals(name)) {
+                return java.net.URLDecoder.decode(pair.substring(eq + 1),
+                        StandardCharsets.UTF_8);
+            }
+        }
+        return "";
+    }
 
     private void writeEvent(HttpExchange exchange, String event, String data)
             throws IOException {
