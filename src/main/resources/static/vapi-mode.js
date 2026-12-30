@@ -76,19 +76,12 @@ window.startVapiCall = async function startVapiCall() {
       window.setStatus("idle", "Call failed — press Start Call to retry.");
     });
 
-    if (config.assistant_id) {
-      await vapi.start(config.assistant_id, {
-        variableValues: {
-          tone: (window.settings || {}).tone || "Friendly",
-          reply_length: (window.settings || {}).reply_length || "Short",
-          language_mode: (window.settings || {}).language || "Auto-detect",
-          custom_instructions:
-            (window.settings || {}).custom_instructions || "No current promotion."
-        }
-      });
-    } else {
-      throw new Error("No assistant configured.");
-    }
+    if (!config.assistant_id) throw new Error("No assistant configured.");
+    await Promise.race([
+      vapi.start(config.assistant_id),
+      new Promise((_, reject) => setTimeout(
+        () => reject(new Error("Timed out connecting. Allow microphone access and check the Vapi public key allows this website.")), 20000))
+    ]);
   } catch (error) {
     console.error(error);
     window.showError("Could not start the call: " + error.message);
