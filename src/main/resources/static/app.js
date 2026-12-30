@@ -425,8 +425,9 @@ let audioCtx = null;
 let analyser = null;
 let vadInterval = null;
 let mediaRecorder = null;
-let audioChunks = [];        // {blob, at} ring buffer while recorder runs
-let utteranceStartIndex = null;
+let audioChunks = [];        // chunks since recorder start (header is chunk 0)
+let recorderStartedAt = 0;
+let restartingRecorder = false;
 let recording = false;       // an utterance is in progress
 let discardRecording = false;
 let noiseFloor = 0.012;
@@ -461,8 +462,16 @@ async function startVad() {
     const threshold = Math.max(0.02, noiseFloor * 3.2);
     if (!recording && !speaking) {
       noiseFloor = Math.min(0.05, noiseFloor * 0.96 + rms * 0.04);
-      // Keep only a short pre-roll while nobody is talking.
-      if (audioChunks.length > 3) audioChunks.splice(0, audioChunks.length - 3);
+      // Restart the recorder every ~1.8s while idle: the utterance then
+      // carries at most 1.8s of pre-roll, and the file always starts with
+      // a valid WebM header (slicing chunks would corrupt it).
+      if (!restartingRecorder && Date.now() - recorderStartedAt > 1800) {
+        restartingRecorder = true;
+        stopRecorderAndCollect().then(() => {
+          restartingRecorder = false;
+          if (callActive && !discardRecording) startRecorder();
+        });
+      }
     }
     if (rms > threshold) {
       loudTicks++;
@@ -496,8 +505,9 @@ function startRecorder() {
     audioBitsPerSecond: 32000
   });
   audioChunks = [];
+  recorderStartedAt = Date.now();
   mediaRecorder.ondataavailable = (e) => {
-    if (e.data.size) audioChunks.push({ blob: e.data, at: Date.now() });
+    if (e.data.size) audioChunks.push(e.data);
   };
   mediaRecorder.start(200);
 }
@@ -506,20 +516,30 @@ function beginUtterance() {
   recording = true;
   recordingStartedAt = Date.now();
   lastVoiceAt = Date.now();
-  // Pre-roll: include the chunk from just before detection fired.
-  utteranceStartIndex = Math.max(0, audioChunks.length - 1);
+  // Pre-roll is automatic: the recorder was already running before
+  // detection fired, so the first syllable is in the buffer.
   resetSilence();
   setStatus("listening", "Listening… just speak.");
   $("live-caption").textContent = "🎙 Listening…";
 }
 
+function stopRecorderAndCollect() {
+  return new Promise((resolve) => {
+    if (!mediaRecorder || mediaRecorder.state === "inactive") {
+      resolve(new Blob(audioChunks, { type: "audio/webm" }));
+      return;
+    }
+    const mimeType = mediaRecorder.mimeType || "audio/webm";
+    mediaRecorder.onstop = () => resolve(new Blob(audioChunks, { type: mimeType }));
+    try { mediaRecorder.stop(); } catch { resolve(new Blob(audioChunks, { type: mimeType })); }
+  });
+}
+
 async function finishUtterance() {
   recording = false;
-  const chunks = audioChunks.slice(utteranceStartIndex ?? 0).map((c) => c.blob);
-  utteranceStartIndex = null;
-  audioChunks = [];
+  const blob = await stopRecorderAndCollect();
+  if (callActive && !discardRecording) startRecorder(); // ready for next turn
   if (discardRecording || !callActive) return;
-  const blob = new Blob(chunks, { type: mediaRecorder.mimeType || "audio/webm" });
   if (blob.size < 2200) { $("live-caption").textContent = ""; return; }
   $("live-caption").textContent = "Transcribing with Whisper…";
   setStatus("thinking", "Aria is listening back…");
