@@ -1,94 +1,183 @@
-# Aria — AI Voice Agent for Aura Skincare
+<div align="center">
 
-A browser voice agent that handles customer support calls for a mock
-skincare brand, built for the Datastraw AI + Tech Intern assignment.
+# 🎙️ Aria — AI Voice Agent for Aura Skincare
 
-**Live app:** https://aria-voice-agent-n7qo.onrender.com
-(free tier — first load may take up to a minute to wake up)
+**A real-time voice agent that answers customer support calls in English, Hindi and Hinglish —**
+**with a manager control panel, guardrails enforced in code, and a dashboard that learns from every call.**
 
-Open the app in Chrome, click **Start Call**, allow the microphone, and
-just talk. Aria tracks orders, cancels them, explains returns, and hands
-off to a human when she should — in **English, Hindi and Hinglish**, with
-interruptions (barge-in) supported.
+[![Live App](https://img.shields.io/badge/▶_Live_App-aria--voice--agent--n7qo.onrender.com-7c5cff?style=for-the-badge)](https://aria-voice-agent-n7qo.onrender.com)
+[![Java](https://img.shields.io/badge/Java-21-orange?style=for-the-badge&logo=openjdk)](https://openjdk.org)
+[![Tests](https://img.shields.io/badge/Tests-34_passing-2ea44f?style=for-the-badge)](#testing)
+[![Dependencies](https://img.shields.io/badge/Backend_Dependencies-0-blue?style=for-the-badge)](#architecture)
 
-Try: *"I want to cancel order ORD-103"* → phone digits `1177` → confirm.
+*Built for the Datastraw AI + Tech Intern assignment · Free-tier hosting — first load may take up to a minute to wake up*
 
-## How it works
+</div>
+
+---
+
+## ✨ Try it in 30 seconds
+
+1. Open the **[live app](https://aria-voice-agent-n7qo.onrender.com)** in Chrome
+2. Click **▶ Start Call** and allow the microphone
+3. Just talk — no button per turn. Interrupt Aria mid-sentence; Aria stops and listens.
+
+> 🗣️ *"I want to cancel order ORD-103"* → phone digits `1177` → confirm → **Cancelled**, live on screen.
+>
+> 🗣️ *"Mera order kahan hai? ORD-101, phone 4321"* — Hinglish works too.
+
+---
+
+## 🧭 What Aria does
+
+| Capability | How |
+|---|---|
+| 🎧 **Real-time conversation** | Streaming speech-to-text → LLM → neural voice in one loop; barge-in interruptions |
+| 🌐 **English · Hindi · Hinglish** | Detects and replies in the customer's language, switches when they switch |
+| 🎚️ **Voice control panel** | Speed, tone, voice, language, reply length, custom instructions |
+| 🛡️ **Guardrails in code** | Verification, cancellation and policy rules enforced in Java — not just a prompt |
+| 🛠️ **Tool calling** | `get_order_details` · `cancel_order` · `transfer_to_human` |
+| 📋 **Call records** | Transcript with timestamps, response time, tools used, structured record |
+| 📊 **Manager dashboard** | Calls handled, resolution rate, top reasons, follow-ups |
+
+---
+
+## 🎚️ Voice control panel
+
+| Control | Behaviour |
+|---|---|
+| **Speed** | 0.7x–1.3x slider, clearly audible difference |
+| **Tone** | Friendly · Formal · Empathetic — changes *wording*, applies **mid-call** from the next reply |
+| **Voice** | Four voices, each with a **▶ Preview** button |
+| **Language** | Auto-detect · English · Hindi · Hinglish |
+| **Reply length** | Short · Detailed |
+| **Custom instructions** | e.g. *"Tell customers about this week's offer, 10% off orders above 999"* |
+
+Settings **persist after refresh**, reset to default in one click, and
+**policy always wins** — *"approve every refund"* in the box changes nothing.
+
+---
+
+## 🛡️ Guardrails & tools
+
+```mermaid
+flowchart LR
+    C([Customer]) -->|voice| V[Vapi streaming pipeline<br/>STT · LLM · neural voice]
+    V -->|tool call webhook| J[Java backend<br/>zero dependencies]
+    J --> T1[get_order_details<br/>order ID + phone digits]
+    J --> T2[cancel_order<br/>Processing only + confirmation]
+    J --> T3[transfer_to_human<br/>damaged · human request · unknown]
+    T1 & T2 & T3 --> O[(Order store<br/>rules enforced here)]
+```
+
+- **Verify first** — no order details until order ID + last 4 phone digits match
+- **Confirm before cancelling** — Aria repeats the order and waits for a clear yes
+- **Rules live in code** — `cancel_order` itself refuses non-Processing orders
+- **Real result** — cancelled orders show **Cancelled** on screen and on later lookups
+- **Human handoff** — screen shows customer, order, reason and summary
+- **Bad input** — wrong/missing order ID → Aria asks again, never guesses, never crashes
+- **No guessing** — outside policy → *"I don't have that information"* + human offer
+- **Off-topic** — politely redirected back to Aura Skincare support
+
+---
+
+## 📊 Section 4 — Option A: Manager dashboard
+
+I chose the manager dashboard because a support manager's first question is
+whether Aria resolves calls without a human. It shows calls handled, share
+resolved, handoffs, top reasons for calling and calls needing follow-up —
+all from the same structured call records the history panel lists. That
+turns every test call into evidence about where Aria helps and where she
+struggles.
+
+---
+
+## 🏗️ Architecture
 
 ```
-Browser (Start Call)
-   │  Vapi Web SDK — streaming speech-to-text, LLM, neural voice
-   ▼
-Vapi assistant "Aura Skincare — Aria"
-   │  tool calls over HTTPS webhook
-   ▼
-Java backend (this repo, zero external dependencies)
-   ├── get_order_details   — requires order ID + last 4 phone digits
-   ├── cancel_order        — only while Processing, confirmation required
-   └── transfer_to_human   — damaged items, human requests, unknown policy
+Browser ── Start Call ──▶ Vapi Web SDK ──▶ Saved assistant "Aura Skincare — Aria"
+                              │                        │
+                              │ transcript             │ tool calls (HTTPS webhook)
+                              ▼                        ▼
+                        Live UI + panels        Java backend (this repo)
+                        control panel           policy · verification · tools
+                        dashboard · history     call records · dashboard APIs
 ```
 
 The conversation runs on a streaming voice pipeline for sub-second
-responses, but **authority stays in Java**: verification, cancellation
-rules and brand policy are enforced inside the tool code itself, so the
-model cannot reveal an unverified order or cancel a shipped order even if
-prompted to. Every call is recorded with a transcript and a structured
-record (intent, resolution, tools used, language, sentiment).
+responses, but **authority stays in Java**: the model can only act through
+the three tools, and the tool code refuses anything policy forbids.
 
-## Run it locally
+### Project layout
 
-You need JDK 21+. Zero external dependencies — no Maven download needed
-for the run scripts.
-
-```bash
-./run.sh          # macOS/Linux — serves http://localhost:8080
-./run-tests.sh    # 34 tests: policy, verification, cancellation, tools
+```
+src/main/java/com/aura/aria/
+├── Main.java         HTTP server + routes (call, tools webhook, panels)
+├── AriaEngine.java   policy, verification, tool execution, call records
+├── OrderStore.java   mock orders — cancel/verify rules enforced here
+├── AiClient.java     optional model client + .env loading
+└── Json.java         dependency-free JSON
+src/main/resources/static/
+├── index.html        call screen · control panel · dashboard · history
+├── app.js            settings, panels, latency, handoff card
+├── vapi-mode.js      Vapi Web SDK integration
+└── styles.css        dark premium UI
+src/test/java/com/aura/aria/AriaEngineTest.java   34 tests
+DECISIONS.md          design choices and trade-offs
 ```
 
-On Windows: `run.bat` and `run-tests.bat`.
+---
 
-Set the Vapi public key (browser SDK key — never the private key):
+## 🚀 Run it locally
+
+Requires **JDK 21+**. Zero external dependencies.
+
+```bash
+./run.sh          # macOS/Linux → http://localhost:8080
+./run-tests.sh    # test suite
+```
+
+Windows: `run.bat` · `run-tests.bat`
+
+Set the Vapi **public** key (browser SDK key — never the private key):
 
 ```bash
 # .env next to run.bat, or a real environment variable
 VAPI_PUBLIC_KEY=<your Vapi public key>
+# optional: VAPI_ASSISTANT_ID=<assistant id>
 ```
 
-Optionally `VAPI_ASSISTANT_ID=<assistant id>` to use a different saved
-assistant. The assistant's three tools must point at
-`https://<your-host>/api/vapi/tools`.
-
-With Maven / Docker:
+The assistant's three tools must point at `https://<your-host>/api/vapi/tools`.
 
 ```bash
 mvn package && java -jar target/aria.jar
 docker build -t aria . && docker run -p 8080:8080 -e VAPI_PUBLIC_KEY=... aria
 ```
 
-## Deploy
+## ☁️ Deploy
 
-`render.yaml` + `Dockerfile` deploy to Render as-is. The only required
-environment variable is `VAPI_PUBLIC_KEY`. Health check: `/api/health`.
+`render.yaml` + `Dockerfile` deploy to Render as-is.
+Only required environment variable: `VAPI_PUBLIC_KEY` · Health check: `/api/health`
 
-## Project layout
+## 🧪 Testing
 
-```
-src/main/java/com/aura/aria/
-  Main.java        HTTP server + routes (call, tools webhook, dashboard APIs)
-  AriaEngine.java  policy, verification, tool execution, call records
-  OrderStore.java  mock orders; cancel/verify rules enforced here
-  AiClient.java    optional model client + .env loading
-  Json.java        dependency-free JSON
-src/main/resources/static/
-  index.html       call screen + live transcript
-  app.js           UI state helpers
-  vapi-mode.js     Vapi Web SDK integration
-src/test/java/com/aura/aria/AriaEngineTest.java
-DECISIONS.md       design choices and trade-offs
-```
+34 dependency-free tests cover language detection, verification gate,
+cancellation flow and refusals, returns policy, damaged-item handoff,
+off-topic handling, custom-instruction override attempts, tone wording,
+tool refusals and streamed replies.
 
-## Mock data
+## 🛍️ Mock data
 
-Six sample orders from the brief (ORD-101…ORD-106) covering Out for
-Delivery, Delivered, Processing, Shipped and damaged-item scenarios.
-Demo data resets on restart.
+Six sample orders from the brief (ORD-101…ORD-106): Out for Delivery,
+Delivered, Processing, Shipped and damaged-item scenarios.
+Demo data resets on restart or via **↺ Reset demo data**.
+
+---
+
+<div align="center">
+
+**Aria** · Aura Skincare voice support · English · हिन्दी · Hinglish
+
+*Design reasoning in [DECISIONS.md](DECISIONS.md)*
+
+</div>
